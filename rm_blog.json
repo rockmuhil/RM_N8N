@@ -1,0 +1,3043 @@
+{
+  "name": "n",
+  "nodes": [
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "66ba7c0a-c69f-41a9-92c5-18c1c8fc25dd",
+      "name": "⚙️ Config (Set Variables)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [
+        -5904,
+        8224
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://trends.google.com/trending/rss?geo=IN",
+        "options": {}
+      },
+      "id": "263c2c0f-28df-450a-bae5-1eaf4952a756",
+      "name": "📈 Fetch Google Trends RSS (India)",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [
+        -3552,
+        5936
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.reddit.com/r/india/hot.json?limit=50",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "cf891e5e-db17-4863-8df6-8a5b15af0ee1",
+      "name": "🔥 Reddit India Trends",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3536,
+        8192
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en",
+        "options": {}
+      },
+      "id": "4a74e6ee-c72b-4586-9d1a-b7bcc83d44fe",
+      "name": "📰 Google News Top Stories",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [
+        -3408,
+        10208
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize & Score Topics with India Focus\nconst allItems = $input.all();\nconst topics = new Map();\nconst timestamp = new Date();\n\n// Process all sources\nallItems.forEach(item => {\n  const data = item.json;\n  \n  // Extract topics based on source type\n  let extractedTopics = [];\n  \n  // Handle Reddit data\n  if (data.data && data.data.children) {\n    data.data.children.forEach(post => {\n      if (post.data && post.data.title) {\n        extractedTopics.push({\n          title: post.data.title,\n          source: 'reddit',\n          score_base: Math.log10(Math.max(1, post.data.score)) * 5,\n          engagement: post.data.num_comments || 0,\n          url: post.data.url\n        });\n      }\n    });\n  }\n  \n  // Handle RSS feeds\n  if (data.title && !data.data) {\n    extractedTopics.push({\n      title: data.title,\n      source: data.link?.includes('google') ? 'google_trends' : 'news',\n      contentSnippet: data.contentSnippet || '',\n      link: data.link || '',\n      pubDate: data.pubDate || data.isoDate\n    });\n  }\n  \n  // Deduplicate and score topics\n  extractedTopics.forEach(topic => {\n    // Clean and normalize title\n    let cleanTitle = topic.title\n      .replace(/\\s*[-–—]\\s*[^-–—]+$/i, '') // Remove source suffixes\n      .replace(/&[a-z]+;/gi, ' ') // Decode HTML entities\n      .trim();\n    \n    if (cleanTitle.length < 10 || cleanTitle.length > 120) return; // Skip too short/long\n    \n    const key = cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, '').substring(0, 50);\n    \n    if (!topics.has(key)) {\n      topics.set(key, {\n        topic_normalized: cleanTitle,\n        original_title: topic.title,\n        sources: [],\n        score: 0,\n        metadata: {\n          contentSnippet: topic.contentSnippet || '',\n          link: topic.link || topic.url || '',\n          pubDate: topic.pubDate || timestamp.toISOString()\n        }\n      });\n    }\n    \n    const topicObj = topics.get(key);\n    topicObj.sources.push(topic.source);\n    \n    // Base scoring\n    let score = 1;\n    \n    // Source-specific scoring\n    if (topic.source === 'google_trends') score += 10;\n    if (topic.source === 'reddit') score += 5 + (topic.score_base || 0);\n    if (topic.source === 'news') score += 7;\n    \n    // India relevance boost - CRITICAL for Indian audience\n    const indianTerms = [\n      'India', 'Indian', 'Mumbai', 'Delhi', 'Bangalore', 'Bengaluru', 'Chennai', 'Kolkata',\n      'Hyderabad', 'Pune', 'Ahmedabad', 'Jaipur', 'Lucknow', 'Modi', 'BJP', 'Congress',\n      'Bollywood', 'Cricket', 'IPL', 'BCCI', 'Sensex', 'Nifty', 'Rupee', 'RBI', 'GST',\n      'Diwali', 'Holi', 'Festival', 'IIT', 'IIM', 'UPSC', 'JEE', 'NEET'\n    ];\n    \n    indianTerms.forEach(term => {\n      if (cleanTitle.toLowerCase().includes(term.toLowerCase())) {\n        score += 15; // Strong boost for Indian content\n      }\n    });\n    \n    // Multi-source boost\n    const uniqueSources = new Set(topicObj.sources).size;\n    if (uniqueSources > 1) score += uniqueSources * 3;\n    \n    // Recency boost (if timestamp available)\n    if (topic.pubDate) {\n      const hoursAgo = (timestamp - new Date(topic.pubDate)) / 3600000;\n      const recencyScore = Math.max(0, 20 * Math.exp(-hoursAgo / 24));\n      score += recencyScore;\n    }\n    \n    // Engagement boost for Reddit\n    if (topic.engagement) {\n      score += Math.min(10, topic.engagement / 50);\n    }\n    \n    topicObj.score += score;\n  });\n});\n\n// Convert to array and sort\nconst scoredTopics = Array.from(topics.values());\nscoredTopics.sort((a, b) => b.score - a.score);\n\n// Add metadata and return\nconst output = scoredTopics.map((topic, index) => ({\n  json: {\n    ...topic,\n    rank: index + 1,\n    timestamp: timestamp.toISOString(),\n    uniqueId: `${Date.now()}_${index}`,\n    processingPriority: index < 3 ? 'high' : 'backup'\n  }\n}));\n\nreturn output;\n\n// Comment: This scoring system heavily favors Indian content and trending topics\n// Multi-source validation ensures topic relevance\n// Engagement metrics from Reddit provide social proof"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2896,
+        5920
+      ],
+      "id": "bc6193bc-625d-4963-a70a-ec44666950b1",
+      "name": "🧮 Normalize & Score Topics"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pick Top N Topics for Processing\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\nconst allTopics = $input.all();\nconst postCount = config.post_count || 3;\n\n// Sort by score if not already sorted\nallTopics.sort((a, b) => (b.json.score || 0) - (a.json.score || 0));\n\n// Take top N topics\nconst selectedTopics = allTopics.slice(0, postCount);\n\n// Add batch processing metadata\nconst batchId = Date.now().toString(36);\n\nconst output = selectedTopics.map((topic, index) => ({\n  json: {\n    ...topic.json,\n    batchId: batchId,\n    batchPosition: index + 1,\n    totalInBatch: selectedTopics.length,\n    estimatedProcessingTime: 180000 * (index + 1), // 3 minutes per post\n    processingOrder: index\n  }\n}));\n\nreturn output;\n\n// Comment: Selecting top topics based on score ensures best content\n// Batch metadata helps track processing state"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2656,
+        5920
+      ],
+      "id": "f9348377-8a1c-4ba8-8b35-fe09130b6886",
+      "name": "📊 Pick Top Topics"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "7a0a2aca-70d3-4400-9560-e7655bb44c8b",
+      "name": "🔁 Loop Topics (Split In Batches)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -2272,
+        5920
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are an expert Indian content editor specializing in SEO-optimized headlines.\n\nTopic: {{$json.topic_normalized}}\nNews Context: {{$json.newsContext.title}}\n\nGenerate ONE perfect blog post title following these rules:\n- Length: 55-65 characters (strict limit)\n- Style: Sentence case (only first word and proper nouns capitalized)\n- Include the primary keyword naturally\n- Appeal to Indian readers with local context when relevant\n- No clickbait, emojis, or excessive punctuation\n- Clear and informative while being engaging\n\nOutput ONLY the title text, nothing else.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -944,
+        5072
+      ],
+      "id": "d769a483-d946-4100-b415-c499485d77b9",
+      "name": "🤖 AI: Title Generator"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are an SEO expert specializing in the Indian market.\n\nTopic: {{$json.topic_normalized}}\nNews: {{$json.newsContext.title}}\n\nGenerate comprehensive SEO keywords. Return ONLY valid JSON:\n\n{\n  \"primary\": \"single best keyword phrase\",\n  \"keywords\": [\"15 related keywords focusing on Indian search patterns\"],\n  \"long_tail\": [\"8 long-tail queries Indians would search\"],\n  \"lsi\": [\"5 LSI/semantic keywords\"],\n  \"questions\": [\"5 question-based searches\"]\n}\n\nFocus on:\n- Indian English usage\n- Local search intent\n- High-volume terms\n- Commercial + informational intent mix",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -928,
+        5360
+      ],
+      "id": "37e268f7-0344-4fb2-a477-f4fb24256bb2",
+      "name": "🔍 AI: SEO Keywords"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Write a compelling meta description for Indian readers.\n\nTopic: {{$json.topic_normalized}}\nContext: {{$json.newsContext.contentSnippet}}\n\nRequirements:\n- Length: 150-160 characters exactly\n- Include primary keyword naturally\n- Appeal to Indian audience\n- Create urgency or value proposition\n- No quotes, emojis, or brand names\n\nOutput ONLY the meta description text.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -928,
+        5504
+      ],
+      "id": "33f091d8-9c9d-4dc0-8397-9a67ee893be6",
+      "name": "📝 AI: Meta Description"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a world-class content writer creating engaging blog posts for Indian readers.\n\nTopic: {{$json.topic_normalized}}\nNews Context: {{$json.newsContext.contentSnippet}}\nPublisher: {{$json.newsContext.publisher}}\n\nCreate a comprehensive 2000+ word blog post with this EXACT structure:\n\n# {{$json.topic_normalized}}\n\n## Introduction (150-200 words)\n- Start with a compelling hook or statistic\n- Introduce the topic's relevance to Indian readers\n- Preview what the article will cover\n- Include a personal touch or relatable scenario\n\n## Main Section 1: Current Situation (400-500 words)\n- Explain the latest developments\n- Include Indian context and examples\n- Use data and statistics where relevant\n- Break into 2-3 paragraphs for readability\n\n## Main Section 2: Impact and Analysis (400-500 words)\n- Analyze implications for India/Indians\n- Compare with global trends\n- Include expert opinions (attributed)\n- Provide unique insights\n\n## Main Section 3: Practical Applications (400-500 words)\n- How this affects daily life\n- Actionable advice for readers\n- Indian-specific tips and strategies\n- Real-world examples\n\n## Main Section 4: Future Outlook (300-400 words)\n- Predictions and trends\n- Opportunities for Indians\n- Challenges to consider\n- Expert forecasts\n\n## Key Takeaways\n- 7-10 bullet points summarizing main points\n- Focus on actionable insights\n- Include important numbers/statistics\n\n## Step-by-Step Guide (if applicable)\n1. First step with explanation\n2. Second step with details\n3. Continue for 5-7 total steps\n4. Include tips for each step\n5. Mention common mistakes to avoid\n\n## Comparison Table (if relevant)\nCreate a comparison between 2-3 options/aspects\n\n## Frequently Asked Questions\n\n### Question 1?\nDetailed answer (100-150 words) with Indian context.\n\n### Question 2?\nComprehensive answer addressing common concerns.\n\n### Question 3?\nPractical answer with examples.\n\n### Question 4?\nTechnical or detailed explanation.\n\n### Question 5?\nForward-looking answer about future implications.\n\n## Conclusion (150-200 words)\n- Summarize key points\n- Reinforce main message\n- Call to action for readers\n- Future considerations\n- End with thought-provoking statement\n\n## Additional Guidelines:\n- Use Indian English (colour not color, programme not program)\n- Include Indian examples (cities, companies, personalities)\n- Reference Indian culture, festivals, or customs where relevant\n- Mention prices in INR (₹) if applicable\n- Use conversational but professional tone\n- Include transitional phrases between sections\n- Add personal touches like \"In my experience\" or \"I've noticed\"\n- Use storytelling elements\n- Avoid AI-sounding phrases\n- Be factual and neutral, not promotional\n- Include current year (2024/2025) references\n\nOutput in clean Markdown format. Make it engaging, informative, and valuable for Indian readers.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -928,
+        5664
+      ],
+      "id": "8889edd6-eb4d-4c44-82f7-c8e8d915e6ab",
+      "name": "📄 AI: Full Content"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1168,
+        5136
+      ],
+      "id": "34eec986-5832-4c53-adc3-c993c5b4b9ac",
+      "name": "🤖 Gemini Model (Title)",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1168,
+        5296
+      ],
+      "id": "2a125400-6674-4e30-9bb1-c3f8cbd9f25d",
+      "name": "🤖 Gemini Model (SEO)",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1168,
+        5488
+      ],
+      "id": "e3d02d6c-4287-4e7e-9038-b4d071f89b2d",
+      "name": "🤖 Gemini Model (Meta)",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1168,
+        5664
+      ],
+      "id": "ac3482c9-8cc0-444f-b7a5-9b06420f091c",
+      "name": "🤖 Gemini Model (Content)",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI Title Output\nconst titleText = $json.text || '';\nconst topic = $items('🔁 Loop Topics (Split In Batches)')[0]?.json || {};\n\n// Clean and validate title\nlet finalTitle = titleText.trim();\n\n// Remove any quotes if AI added them\nfinalTitle = finalTitle.replace(/^[\"']|[\"']$/g, '');\n\n// Ensure proper length\nif (finalTitle.length < 30 || finalTitle.length > 70) {\n  // Fallback to topic if title is invalid\n  finalTitle = topic.topic_normalized || 'Latest Updates and Insights for Indian Readers';\n}\n\n// Ensure sentence case\nfinalTitle = finalTitle.charAt(0).toUpperCase() + finalTitle.slice(1);\n\nreturn [{\n  json: {\n    ...topic,\n    title: finalTitle,\n    titleGenerated: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -576,
+        5056
+      ],
+      "id": "59aa743f-8b93-4281-9077-4f8b831a76f7",
+      "name": "📋 Parse AI Title"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse SEO Keywords JSON\nconst seoText = $json.text || '{}';\nconst topic = $items('📋 Parse AI Title')[0]?.json || {};\n\n// Enhanced JSON parsing with better error handling\nfunction parseJSON(text) {\n  try {\n    // First attempt: direct parse\n    return JSON.parse(text);\n  } catch {\n    try {\n      // Second attempt: extract JSON from text\n      const match = text.match(/{[\\s\\S]*}/);\n      if (match) {\n        return JSON.parse(match[0]);\n      }\n    } catch {\n      // Third attempt: fix common issues\n      let fixed = text\n        .replace(/[\\u201C\\u201D]/g, '\"') // Replace smart quotes\n        .replace(/[\\u2018\\u2019]/g, \"'\") // Replace smart apostrophes\n        .replace(/'/g, '\"') // Replace single quotes\n        .replace(/([a-zA-Z_][a-zA-Z0-9_]*)\\s*:/g, '\"$1\":') // Add quotes to keys\n        .replace(/,\\s*([}\\]])/g, '$1') // Remove trailing commas\n        .replace(/\\n/g, '') // Remove newlines\n        .trim();\n      \n      try {\n        return JSON.parse(fixed);\n      } catch {\n        // Fallback: return null\n        return null;\n      }\n    }\n  }\n}\n\nlet seoData = parseJSON(seoText);\n\n// Enhanced defaults with better keyword generation\nif (!seoData || !seoData.primary) {\n  const topicNormalized = topic.topic_normalized || 'trending topic';\n  \n  // Generate more specific keywords based on topic\n  const baseKeywords = [\n    topicNormalized,\n    `${topicNormalized} India`,\n    `${topicNormalized} news`,\n    `${topicNormalized} latest`,\n    `${topicNormalized} updates`,\n    `${topicNormalized} 2024`,\n    `${topicNormalized} 2025`,\n    'India', 'latest', 'updates', 'news', \n    'insights', 'analysis', 'trends', 'breaking'\n  ];\n  \n  seoData = {\n    primary: `${topicNormalized} India`,\n    keywords: baseKeywords.filter(Boolean).slice(0, 15),\n    long_tail: [\n      `${topicNormalized} in India today`,\n      `latest ${topicNormalized} news India`,\n      `${topicNormalized} updates 2024 India`,\n      `how ${topicNormalized} affects Indians`,\n      `${topicNormalized} explained in hindi`,\n      `${topicNormalized} impact on India`,\n      `${topicNormalized} Indian perspective`,\n      `what is ${topicNormalized} in India`\n    ].filter(Boolean).slice(0, 8),\n    lsi: [\n      'related', 'similar', 'context', 'background', \n      'details', 'information', 'guide', 'overview'\n    ],\n    questions: [\n      `What is ${topicNormalized}?`,\n      `How does ${topicNormalized} work in India?`,\n      `Why is ${topicNormalized} important for Indians?`,\n      `When will ${topicNormalized} affect India?`,\n      `Who is involved in ${topicNormalized} in India?`\n    ].slice(0, 5)\n  };\n}\n\n// Clean up any undefined or empty values\nif (seoData.keywords) {\n  seoData.keywords = seoData.keywords.filter(k => k && k.length > 2);\n}\nif (seoData.long_tail) {\n  seoData.long_tail = seoData.long_tail.filter(k => k && k.length > 5);\n}\n\nreturn [{\n  json: {\n    ...topic,\n    seo: seoData,\n    seoGenerated: true\n  }\n}];\n\n// Comment: Enhanced parsing with better error handling and keyword generation\n// Smart quotes handling added for better compatibility\n// India-focused keywords for better local SEO"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -544,
+        5344
+      ],
+      "id": "df826697-5125-4077-91b5-40b3c4a9ad97",
+      "name": "🔍 Parse SEO Keywords"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Meta Description\nconst metaText = $json.text || '';\nconst topic = $items('🔍 Parse SEO Keywords')[0]?.json || {};\n// Clean and validate meta description\nlet metaDescription = metaText.trim();\n\n// Remove quotes if present\nmetaDescription = metaDescription.replace(/^[\"']|[\"']$/g, '');\n\n// Validate length and provide fallback\nif (metaDescription.length < 120 || metaDescription.length > 170) {\n  const primary = topic.seo?.primary || topic.topic_normalized || 'India';\n  metaDescription = `Discover the latest updates on ${primary}. Comprehensive analysis, expert insights, and practical information for Indian readers. Updated ${new Date().toLocaleDateString('en-IN')}.`;\n  \n  // Trim to proper length\n  if (metaDescription.length > 160) {\n    metaDescription = metaDescription.substring(0, 157) + '...';\n  }\n}\n\nreturn [{\n  json: {\n    ...topic,\n    metaDescription: metaDescription,\n    metaGenerated: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -544,
+        5488
+      ],
+      "id": "af4bc91e-38e9-4ab0-b887-ab1988964a4f",
+      "name": "📝 Parse Meta Description"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Full Content and Enrich\nconst contentText = $json.text || '';\nconst topic = $items('📝 Parse Meta Description')[0]?.json || {};\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Clean content\nlet content = contentText.trim();\n\n// Ensure minimum word count\nconst wordCount = content.split(/\\s+/).filter(Boolean).length;\nconst minWordCount = config.min_word_count || 2000; // Default to 2000 if not set\n\nif (wordCount < minWordCount) {\n  // Add additional sections to meet word count\n  const additionalContent = `\n\n## Expert Insights\n\nIndustry experts across India are closely watching these developments. The implications extend beyond immediate impacts, potentially reshaping how Indians approach ${topic.topic_normalized}. Market analysts predict significant changes in consumer behavior and business strategies.\n\nThe Indian market, with its unique characteristics and rapid digital adoption, presents both opportunities and challenges. Stakeholders across various sectors are adapting their strategies to leverage emerging trends while mitigating risks.\n\n## Regional Impact Across India\n\nDifferent regions of India are experiencing varying impacts:\n\n- **North India**: Delhi NCR and surrounding areas are seeing rapid adoption and implementation.\n- **South India**: Tech hubs like Bangalore and Hyderabad are leading innovation in this space.\n- **West India**: Mumbai's financial sector is closely monitoring developments for investment opportunities.\n- **East India**: Kolkata and emerging cities are gradually embracing these changes.\n\nEach region brings its unique perspective and approach, contributing to India's diverse response to ${topic.topic_normalized}.\n\n## Historical Context\n\nUnderstanding the historical context helps appreciate current developments. India's journey in this domain has been marked by several milestones:\n\n1. Initial introduction and early adoption phases\n2. Government policy interventions and regulatory frameworks\n3. Private sector innovation and investment\n4. Current state and future trajectory\n\nThis evolution reflects India's growing importance in the global landscape.\n\n## Economic Implications\n\nThe economic impact of ${topic.topic_normalized} on India cannot be overstated. Key areas affected include:\n\n- **GDP Growth**: Potential contribution to national economic growth\n- **Employment**: Job creation and skill development opportunities\n- **Investment**: Both domestic and foreign investment trends\n- **Innovation**: Spurring technological advancement and startup ecosystem\n\n## Social and Cultural Dimensions\n\nBeyond economics, the social and cultural implications are profound. Indian society's response reflects:\n\n- Traditional values meeting modern challenges\n- Generational differences in adoption and acceptance\n- Urban-rural divide and efforts to bridge gaps\n- Cultural adaptation and localization of global trends\n`;\n  \n  content += additionalContent;\n}\n\n// Add internal link placeholder\nif (config.enable_internal_links) {\n  const internalLinkSection = `\n\n**Related Reading**: Check out our previous analysis on similar topics for deeper insights into India's evolving landscape.`;\n  \n  // Insert after introduction (find first ## and insert before second ##)\n  const sections = content.split(/^##\\s/m);\n  if (sections.length > 2) {\n    sections[1] += internalLinkSection;\n    content = sections.join('## ');\n  }\n}\n\n// Generate slug\nconst slug = (topic.title || topic.topic_normalized || 'post')\n  .toLowerCase()\n  .replace(/[^a-z0-9]+/g, '-')\n  .replace(/^-|-$/g, '')\n  .substring(0, 60);\n\n// Calculate reading time\nconst finalWordCount = content.split(/\\s+/).filter(Boolean).length;\nconst readingTime = Math.ceil(finalWordCount / 200); // 200 words per minute\n\n// Create schema.org structured data\nconst schema = {\n  \"@context\": \"https://schema.org\",\n  \"@type\": \"BlogPosting\",\n  \"@id\": `https://yourblog.com/${slug}`,\n  \"headline\": topic.title || topic.topic_normalized || 'Blog Post',\n  \"description\": topic.metaDescription || 'Read our latest insights and analysis',\n  \"datePublished\": new Date().toISOString(),\n  \"dateModified\": new Date().toISOString(),\n  \"author\": {\n    \"@type\": \"Person\",\n    \"name\": \"Content Team\",\n    \"url\": \"https://yourblog.com/about\"\n  },\n  \"publisher\": {\n    \"@type\": \"Organization\",\n    \"name\": \"Your Blog\",\n    \"logo\": {\n      \"@type\": \"ImageObject\",\n      \"url\": \"https://yourblog.com/logo.png\"\n    }\n  },\n  \"keywords\": topic.seo?.keywords?.join(', ') || '',\n  \"articleSection\": \"Trending\",\n  \"inLanguage\": \"en-IN\",\n  \"wordCount\": finalWordCount\n};\n\nreturn [{\n  json: {\n    ...topic,\n    content: content,\n    contentMetadata: {\n      wordCount: finalWordCount,\n      readingTime: readingTime,\n      slug: slug,\n      schema: schema\n    },\n    contentGenerated: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -544,
+        5648
+      ],
+      "id": "04fa17ee-7f78-43f1-bde4-4bb64c7565ec",
+      "name": "📄 Parse Full Content"
+    },
+    {
+      "parameters": {
+        "url": "=https://www.reddit.com/search.json?q={{ $json.topic_normalized }}&sort=hot&t=day&limit=25",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "17caa0fa-6052-475d-b8c4-d16765b9da6d",
+      "name": "🖼️ Reddit Image Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1792,
+        6256
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "=https://www.googleapis.com/customsearch/v1?searchType=image&q={{ $json.topic_normalized }}&cx=5703af34f95a84f46&key=AIzaSyAL4lLkmKB0ZxI_9HxdjIPLr_TCaDyU2KU&num=10&safe=active&imgSize=large&imgType=photo&rights=cc_publicdomain|cc_attribute|cc_sharealike|cc_noncommercial|cc_nonderived",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "9a932ec5-95cb-49a8-a58d-3959e5292bf1",
+      "name": "🔍 Google CSE Image Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1792,
+        6400
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract Reddit Images with better error handling\nconst redditData = $json;\nconst images = [];\n\n// Check if we have valid Reddit data\nif (!redditData || !redditData.data || !redditData.data.children) {\n  console.log('No Reddit data found:', redditData);\n  return [{ json: { error: 'No Reddit data returned', source: 'reddit' } }];\n}\n\nif (redditData.data.children.length === 0) {\n  console.log('Reddit returned empty results');\n  return [{ json: { error: 'No Reddit posts found', source: 'reddit' } }];\n}\n\n// Process Reddit posts\nredditData.data.children.forEach(child => {\n  const post = child.data;\n  \n  // Direct image posts\n  if (post.post_hint === 'image' && post.url) {\n    images.push({\n      json: {\n        url: post.url,\n        title: post.title,\n        source: 'reddit',\n        width: post.preview?.images?.[0]?.source?.width,\n        height: post.preview?.images?.[0]?.source?.height,\n        score: post.score || 0\n      }\n    });\n  }\n  \n  // Gallery images\n  if (post.is_gallery && post.media_metadata) {\n    Object.values(post.media_metadata).forEach(media => {\n      if (media.s && media.s.u) {\n        images.push({\n          json: {\n            url: media.s.u.replace(/&amp;/g, '&'),\n            title: post.title,\n            source: 'reddit_gallery',\n            width: media.s.x,\n            height: media.s.y\n          }\n        });\n      }\n    });\n  }\n  \n  // Preview images\n  if (post.preview && post.preview.images) {\n    post.preview.images.forEach(img => {\n      if (img.source && img.source.url) {\n        images.push({\n          json: {\n            url: img.source.url.replace(/&amp;/g, '&'),\n            title: post.title,\n            source: 'reddit_preview',\n            width: img.source.width,\n            height: img.source.height\n          }\n        });\n      }\n    });\n  }\n});\n\nif (images.length === 0) {\n  return [{ json: { error: 'No images found in Reddit posts', source: 'reddit' } }];\n}\n\nreturn images;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1600,
+        6256
+      ],
+      "id": "6c1cdeca-e38e-44bc-b4bc-506a9a058a2a",
+      "name": "📦 Extract Reddit Images"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract Google CSE Images\nconst cseData = $json;\nconst images = [];\n\nif (cseData && cseData.items) {\n  cseData.items.forEach(item => {\n    if (item.link) {\n      images.push({\n        json: {\n          url: item.link,\n          title: item.title || '',\n          source: 'google_cse',\n          contextLink: item.image?.contextLink,\n          width: item.image?.width,\n          height: item.image?.height,\n          mime: item.mime,\n          fileFormat: item.fileFormat\n        }\n      });\n    }\n  });\n}\n\nreturn images.length > 0 ? images : [{ json: { error: 'No CSE images found' } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1600,
+        6400
+      ],
+      "id": "002c5db8-a320-4073-9954-920aeb23c1c4",
+      "name": "📦 Extract CSE Images"
+    },
+    {
+      "parameters": {},
+      "id": "76819580-4bef-4559-a442-4187b8d1e0c3",
+      "name": "🔀 Merge Image Sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        -1392,
+        6336
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filter & Deduplicate Images\nconst allImages = $input.all();\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Enhanced allowed formats and blocked domains\nconst allowedFormats = /\\.(jpg|jpeg|png|webp|gif|svg|bmp)(\\?.*)?$/i;\nconst blockedDomains = [\n  'pinterest.com', 'pinimg.com',\n  'shutterstock.com', 'gettyimages.com', 'istockphoto.com',\n  'dreamstime.com', 'alamy.com', 'adobe.com',\n  '123rf.com', 'depositphotos.com', 'freepik.com'\n];\n\n// Configurable dimensions with fallback\nconst minWidth = config.min_image_width || 400; // Lowered minimum\nconst minHeight = config.min_image_height || 300; // Lowered minimum\nconst maxImages = config.max_images || 20;\n\n// Process and filter images\nconst processedImages = [];\nconst seenUrls = new Set();\n\nallImages.forEach(item => {\n  const img = item.json;\n  \n  // Skip error items\n  if (!img.url || img.error) return;\n  \n  // Clean URL\n  let imageUrl = String(img.url);\n  \n  // Normalize URL\n  let normalizedUrl = imageUrl.toLowerCase();\n  try {\n    const urlObj = new URL(imageUrl);\n    normalizedUrl = urlObj.hostname + urlObj.pathname;\n  } catch (e) {\n    normalizedUrl = imageUrl.toLowerCase();\n  }\n  \n  // Check if already seen\n  if (seenUrls.has(normalizedUrl)) return;\n  \n  // Check format - be lenient\n  if (!allowedFormats.test(imageUrl) && \n      !imageUrl.includes('wikimedia.org') && \n      !imageUrl.includes('upload.wikimedia.org')) {\n    return;\n  }\n  \n  // Check blocked domains\n  const isBlocked = blockedDomains.some(domain => \n    normalizedUrl.includes(domain.toLowerCase())\n  );\n  if (isBlocked) return;\n  \n  // Parse dimensions with defaults for undefined\n  const width = parseInt(img.width) || 1200;\n  const height = parseInt(img.height) || 630;\n  \n  // Only skip if dimensions are explicitly too small\n  if (img.width !== undefined && img.width !== \"[undefined]\" && width < minWidth) return;\n  if (img.height !== undefined && img.height !== \"[undefined]\" && height < minHeight) return;\n  \n  // Skip obvious square icons\n  const aspectRatio = width / height;\n  if (aspectRatio > 0.95 && aspectRatio < 1.05 && width < 500) {\n    return;\n  }\n  \n  // Add to processed list\n  seenUrls.add(normalizedUrl);\n  processedImages.push({\n    url: imageUrl,\n    title: img.title || '',\n    source: img.source || 'unknown',\n    width: width,\n    height: height,\n    mime: img.mime || 'image/jpeg',\n    contextLink: img.contextLink || '',\n    aspectRatio: aspectRatio.toFixed(2)\n  });\n  \n  if (processedImages.length >= maxImages) {\n    return;\n  }\n});\n\n// Sort by quality\nprocessedImages.sort((a, b) => {\n  const scoreA = (a.width * a.height) * (a.source === 'google_cse' ? 1.5 : 1);\n  const scoreB = (b.width * b.height) * (b.source === 'google_cse' ? 1.5 : 1);\n  return scoreB - scoreA;\n});\n\nreturn processedImages.slice(0, maxImages).map(img => ({ json: img }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1200,
+        6336
+      ],
+      "id": "a2330752-7732-42e8-9e6b-bd9eadf837e5",
+      "name": "🔍 Filter & Dedupe Images",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Select Hero & Gallery Images\nconst filteredImages = $input.all();\nconst topic = $items('📊 Pick Top Topics')[0]?.json || {}; // Changed reference\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Score images for selection\nfunction scoreImage(img) {\n  let score = 0;\n  \n  const width = img.json.width || 1200;\n  const height = img.json.height || 630;\n  const pixels = width * height;\n  \n  if (pixels > 2000000) score += 30;\n  else if (pixels > 1000000) score += 20;\n  else if (pixels > 500000) score += 10;\n  \n  const aspectRatio = width / height;\n  if (aspectRatio >= 1.3 && aspectRatio <= 1.8) score += 15;\n  \n  if (img.json.source === 'google_cse') score += 25;\n  else if (img.json.source === 'reddit') score += 10;\n  \n  const url = img.json.url || '';\n  if (url.includes('.jpg') || url.includes('.jpeg')) score += 5;\n  \n  return score;\n}\n\n// Sort by score\nconst scoredImages = filteredImages.map(img => ({\n  ...img.json,\n  score: scoreImage(img)\n}));\n\nscoredImages.sort((a, b) => b.score - a.score);\n\n// Select images\nconst imageCount = config.image_count || 6;\nconst hero = scoredImages[0] || null;\nconst gallery = scoredImages.slice(1, imageCount);\n\n// Fallback if no images found\nif (!hero) {\n  const fallbackHero = {\n    url: `https://via.placeholder.com/1200x630/6366f1/ffffff?text=${encodeURIComponent(topic.topic_normalized || 'Blog Post')}`,\n    title: 'Placeholder Image',\n    source: 'placeholder',\n    width: 1200,\n    height: 630\n  };\n  \n  return [{\n    json: {\n      hero: fallbackHero,\n      gallery: [],\n      imageCount: 1,\n      hasImages: false\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    hero: hero,\n    gallery: gallery,\n    imageCount: gallery.length + 1,\n    hasImages: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1008,
+        6336
+      ],
+      "id": "f4b1ef17-8209-4cd1-adb2-b35199eb19d4",
+      "name": "🎨 Select Hero & Gallery"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Generate alt text and captions for blog images about: {{ $json.topic_normalized || \"trending topic\" }}\n\nImages to describe:\n1. Hero image (main featured image)\n{{ $json.gallery && $json.gallery.length > 0 ? $json.gallery.map((item, index) => `${index + 2}. Content image ${index + 1}`).join('\\n') : '' }}\n\nFor each image, provide:\n- Alt text: 5-14 words describing the image for accessibility\n- Caption: Under 70 characters, adds context for Indian readers\n\nOutput as JSON:\n{\n  \"items\": [\n    {\"type\": \"hero\", \"alt\": \"...\", \"caption\": \"...\"},\n    {\"type\": \"content\", \"alt\": \"...\", \"caption\": \"...\"}\n  ]\n}\n\nFocus on Indian context and make descriptions relevant to the topic.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -768,
+        6336
+      ],
+      "id": "aabf9e09-f26f-417e-8d76-be60cfba2488",
+      "name": "🏷️ AI: ALT Text & Captions"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -912,
+        6608
+      ],
+      "id": "5298fa57-8b93-40b9-a569-f905279d5c59",
+      "name": "🤖 Gemini Model (ALT)",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse ALT Text JSON\nconst altText = $json.text || '{}';\nconst images = $items('🎨 Select Hero & Gallery')[0]?.json || {};\n\n// Parse JSON\nfunction parseJSON(text) {\n  try {\n    return JSON.parse(text);\n  } catch {\n    const match = text.match(/{[\\s\\S]*}/);\n    if (match) {\n      try {\n        return JSON.parse(match[0]);\n      } catch {}\n    }\n    return null;\n  }\n}\n\nconst altData = parseJSON(altText);\n\n// Map alt text to images\nlet finalImages = { ...images };\n\nif (altData && altData.items) {\n  // Apply alt text to hero\n  if (finalImages.hero && altData.items[0]) {\n    finalImages.hero.alt = altData.items[0].alt || 'Featured image';\n    finalImages.hero.caption = altData.items[0].caption || '';\n  }\n  \n  // Apply alt text to gallery\n  if (finalImages.gallery) {\n    finalImages.gallery = finalImages.gallery.map((img, index) => {\n      const altItem = altData.items[index + 1] || {};\n      return {\n        ...img,\n        alt: altItem.alt || `Image ${index + 1}`,\n        caption: altItem.caption || ''\n      };\n    });\n  }\n} else {\n  // Fallback alt text - using Pick Top Topics as source\n  const topic = $items('📊 Pick Top Topics')[0]?.json?.topic_normalized || 'content';\n  \n  if (finalImages.hero) {\n    finalImages.hero.alt = `Featured image for ${topic}`;\n    finalImages.hero.caption = `Visual representation of ${topic}`;\n  }\n  \n  if (finalImages.gallery) {\n    finalImages.gallery = finalImages.gallery.map((img, index) => ({\n      ...img,\n      alt: `${topic} related image ${index + 1}`,\n      caption: `Additional context for ${topic}`\n    }));\n  }\n}\n\nreturn [{ json: finalImages }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -416,
+        6336
+      ],
+      "id": "5e4f0979-41ea-4eae-9945-31a181c22613",
+      "name": "🏷️ Parse ALT Text"
+    },
+    {
+      "parameters": {
+        "numberInputs": 6
+      },
+      "id": "0501452b-21f7-4054-92d5-2510d8f36aa1",
+      "name": "🔀 Merge All Outputs",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.1,
+      "position": [
+        -160,
+        5440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Final Record with All Data\nconst mergedData = $input.all();\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Extract data from different branches\nlet finalData = {};\n\nmergedData.forEach(item => {\n  Object.assign(finalData, item.json);\n});\n\n// Ensure we have all required fields\nconst postTitle = finalData.title || finalData.topic_normalized || 'Latest Updates';\nconst slug = postTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').substring(0, 60);\n\n// Compile labels for Blogger\nconst labels = [];\n\n// Add primary keyword\nif (finalData.seo?.primary) {\n  labels.push(finalData.seo.primary);\n}\n\n// Add top keywords\nif (finalData.seo?.keywords) {\n  labels.push(...finalData.seo.keywords.slice(0, 5));\n}\n\n// Add topic words\nconst topicWords = (finalData.topic_normalized || '')\n  .split(' ')\n  .filter(w => w.length > 4)\n  .slice(0, 3);\nlabels.push(...topicWords);\n\n// Add fixed labels\nlabels.push('India', 'Trending', new Date().getFullYear().toString());\n\n// Remove duplicates and limit\nconst uniqueLabels = [...new Set(labels)].slice(0, 20);\n\n// Build final record\nconst finalRecord = {\n  // Basic info\n  postTitle: postTitle,\n  slug: slug,\n  \n  // Topic and context\n  topic: finalData.topic_normalized,\n  newsContext: finalData.newsContext || {},\n  \n  // SEO\n  seo: finalData.seo || {},\n  metaDescription: finalData.metaDescription || '',\n  \n  // Content\n  content: finalData.content || '',\n  contentMetadata: finalData.contentMetadata || {},\n  \n  // Images\n  images: {\n    hero: finalData.hero || null,\n    gallery: finalData.gallery || []\n  },\n  \n  // Blogger specific\n  labels: uniqueLabels,\n  blogId: config.blogger_blog_id,\n  \n  // Config\n  config: config,\n  \n  // Tracking\n  uniqueId: finalData.uniqueId || Date.now().toString(),\n  batchId: finalData.batchId,\n  processingOrder: finalData.processingOrder || 0,\n  timestamp: new Date().toISOString()\n};\n\nreturn [{ json: finalRecord }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        64,
+        5488
+      ],
+      "id": "301f31a4-4fec-475d-afad-bdd0954e4068",
+      "name": "🏗️ Build Final Record"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format Content for Blogger with Enhanced HTML\nconst data = $json;\nconst config = data.config || {};\n\n// Convert Markdown to HTML\nfunction markdownToHTML(markdown) {\n  let html = markdown;\n  \n  // Headers\n  html = html.replace(/^### (.*?)$/gm, '<h3>$1</h3>');\n  html = html.replace(/^## (.*?)$/gm, '<h2>$1</h2>');\n  html = html.replace(/^# (.*?)$/gm, '<h1>$1</h1>');\n  \n  // Bold and italic\n  html = html.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');\n  html = html.replace(/\\*([^*]+)\\*/g, '<em>$1</em>');\n  \n  // Links\n  html = html.replace(/\\[([^\\]]+)\\]\\(([^)]+)\\)/g, '<a href=\"$2\" target=\"_blank\" rel=\"noopener\">$1</a>');\n  \n  // Lists\n  html = html.replace(/^\\* (.+)$/gm, '<li>$1</li>');\n  html = html.replace(/(<li>.*<\\/li>)/s, '<ul>$1</ul>');\n  html = html.replace(/^\\d+\\. (.+)$/gm, '<li>$1</li>');\n  html = html.replace(/(<li>.*<\\/li>)/s, '<ol>$1</ol>');\n  \n  // Paragraphs\n  html = html.replace(/\\n\\n/g, '</p><p>');\n  html = '<p>' + html + '</p>';\n  \n  // Clean up\n  html = html.replace(/<p><\\/p>/g, '');\n  html = html.replace(/<p>(<h[1-3]>)/g, '$1');\n  html = html.replace(/(<\\/h[1-3]>)<\\/p>/g, '$1');\n  \n  return html;\n}\n\n// Start building HTML content\nlet finalHTML = '';\n\n// Add custom styles\nfinalHTML += `\n<style>\n  .blog-container { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.8; color: #333; }\n  .hero-image { width: 100%; max-width: 800px; height: auto; margin: 20px auto; display: block; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }\n  .content-image { width: 100%; max-width: 600px; height: auto; margin: 20px auto; display: block; border-radius: 6px; }\n  .image-caption { text-align: center; font-size: 0.9em; color: #666; font-style: italic; margin-top: 5px; }\n  h1 { color: #1a1a1a; font-size: 2em; margin-bottom: 20px; }\n  h2 { color: #2c3e50; font-size: 1.5em; margin: 30px 0 15px; padding-bottom: 10px; border-bottom: 2px solid #e0e0e0; }\n  h3 { color: #34495e; font-size: 1.2em; margin: 20px 0 10px; }\n  blockquote { border-left: 4px solid #3498db; padding-left: 20px; margin: 20px 0; color: #555; font-style: italic; }\n  .highlight { background-color: #fff3cd; padding: 2px 4px; border-radius: 3px; }\n  .faq-section { background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 30px 0; }\n  .faq-question { font-weight: bold; color: #2c3e50; margin-bottom: 10px; }\n  .source-section { margin-top: 40px; padding: 20px; background: #f0f0f0; border-radius: 8px; }\n  table { width: 100%; border-collapse: collapse; margin: 20px 0; }\n  th, td { padding: 12px; border: 1px solid #ddd; text-align: left; }\n  th { background: #3498db; color: white; }\n  @media (max-width: 768px) {\n    h1 { font-size: 1.5em; }\n    h2 { font-size: 1.2em; }\n    .hero-image, .content-image { border-radius: 0; }\n  }\n</style>\n`;\n\n// Start container\nfinalHTML += '<div class=\"blog-container\">';\n\n// Add hero image\nif (data.images?.hero) {\n  finalHTML += `\n    <img src=\"${data.images.hero.url}\" \n         alt=\"${data.images.hero.alt || data.postTitle}\" \n         class=\"hero-image\" \n         loading=\"eager\">\n    ${data.images.hero.caption ? `<p class=\"image-caption\">${data.images.hero.caption}</p>` : ''}\n  `;\n}\n\n// Convert and enhance content\nlet processedContent = markdownToHTML(data.content || '');\n\n// Insert gallery images at strategic points\nif (data.images?.gallery && data.images.gallery.length > 0) {\n  const sections = processedContent.split('</h2>');\n  const imageInterval = Math.floor(sections.length / (data.images.gallery.length + 1));\n  \n  data.images.gallery.forEach((img, index) => {\n    const position = imageInterval * (index + 1);\n    if (position < sections.length) {\n      const imageHTML = `\n        </h2>\n        <img src=\"${img.url}\" \n             alt=\"${img.alt || 'Content image'}\" \n             class=\"content-image\" \n             loading=\"lazy\">\n        ${img.caption ? `<p class=\"image-caption\">${img.caption}</p>` : ''}\n      `;\n      sections[position] = sections[position] + imageHTML;\n    }\n  });\n  \n  processedContent = sections.join('</h2>');\n}\n\n// Highlight SEO keywords\nif (data.seo?.primary) {\n  const regex = new RegExp(`\\\\b(${data.seo.primary})\\\\b`, 'gi');\n  processedContent = processedContent.replace(regex, '<span class=\"highlight\">$1</span>');\n}\n\n// Add content\nfinalHTML += processedContent;\n\n// Insert AdSense ad if enabled\nif (config.include_ads && config.adsense_client) {\n  const adCode = `\n    <div style=\"margin: 30px 0; text-align: center;\">\n      <ins class=\"adsbygoogle\"\n           style=\"display:block; text-align:center;\"\n           data-ad-layout=\"in-article\"\n           data-ad-format=\"fluid\"\n           data-ad-client=\"${config.adsense_client}\"\n           data-ad-slot=\"${config.adsense_slot || 'auto'}\"></ins>\n      <script>\n        (adsbygoogle = window.adsbygoogle || []).push({});\n      </script>\n    </div>\n  `;\n  \n  // Insert after first major section\n  const firstH2 = finalHTML.indexOf('</h2>');\n  if (firstH2 > -1) {\n    finalHTML = finalHTML.slice(0, firstH2 + 5) + adCode + finalHTML.slice(firstH2 + 5);\n  }\n}\n\n// Add source attribution\nif (data.newsContext?.link) {\n  finalHTML += `\n    <div class=\"source-section\">\n      <h3>Sources and References</h3>\n      <p>This article references news from: \n        <a href=\"${data.newsContext.link}\" target=\"_blank\" rel=\"noopener nofollow\">\n          ${data.newsContext.publisher || 'Original Article'}\n        </a>\n      </p>\n      <p>Stay updated with the latest developments on ${data.topic} and other trending topics in India.</p>\n    </div>\n  `;\n}\n\n// Add internal links section\nif (config.enable_internal_links) {\n  finalHTML += `\n    <div style=\"margin-top: 30px; padding: 20px; background: #e3f2fd; border-radius: 8px;\">\n      <h3>Explore More</h3>\n      <ul>\n        <li><a href=\"/search/label/India\">More India News</a></li>\n        <li><a href=\"/search/label/Trending\">Trending Topics</a></li>\n        <li><a href=\"/search/label/${data.labels[0] || 'Latest'}\">Related Articles</a></li>\n      </ul>\n    </div>\n  `;\n}\n\n// Add Google Analytics if enabled\nif (config.include_analytics) {\n  finalHTML += `\n    <!-- Google Analytics -->\n    <script async src=\"https://www.googletagmanager.com/gtag/js?id=G-DKLKXXSW3G\"></script>\n    <script>\n      window.dataLayer = window.dataLayer || [];\n      function gtag(){dataLayer.push(arguments);}\n      gtag('js', new Date());\n      gtag('config', 'G-DKLKXXSW3G');\n    </script>\n  `;\n}\n\n// Add schema.org structured data\nif (data.contentMetadata?.schema) {\n  finalHTML += `\n    <script type=\"application/ld+json\">\n    ${JSON.stringify(data.contentMetadata.schema, null, 2)}\n    </script>\n  `;\n}\n\n// Close container\nfinalHTML += '</div>';\n\nreturn [{\n  json: {\n    blogId: data.blogId,\n    title: data.postTitle,\n    content: finalHTML,\n    labels: data.labels,\n    isDraft: false,\n    ready: true\n  }\n}];\n\n// Comment: Full HTML formatting with SEO enhancements\n// AdSense injection for monetization\n// Schema.org data for rich snippets\n// Mobile responsive design"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        5488
+      ],
+      "id": "f8772e3d-5ae9-4553-93bf-8412f6df716d",
+      "name": "📝 Content Formatter for Blogger"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/blogger/v3/blogs/4764093420810608805/posts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"kind\": \"blogger#post\",\n  \"title\": $json.title,\n  \"content\": $json.content,\n  \"labels\": $json.labels\n} }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        464,
+        5488
+      ],
+      "id": "5c6f1ebf-8bcb-4bf8-a450-3350b3f39e54",
+      "name": "🚀 Blogger: Publish Post",
+      "credentials": {
+        "googleOAuth2Api": {
+          "id": "V1OMfRRKX9HindXX",
+          "name": "Google account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract Post ID and prepare for storage\nconst publishResult = $json;\nconst postData = $items('Content Formatter for Blogger')[0]?.json || {};\n\nif (!publishResult.id) {\n  // Publishing failed\n  return [{\n    json: {\n      success: false,\n      error: publishResult.error || 'Publishing failed',\n      title: postData.title\n    }\n  }];\n}\n\n// Success - prepare data for storage\nconst successData = {\n  success: true,\n  postId: publishResult.id,\n  postUrl: publishResult.url || `https://yourblog.blogspot.com/?id=${publishResult.id}`,\n  title: postData.title,\n  labels: postData.labels,\n  published: publishResult.published || new Date().toISOString(),\n  author: publishResult.author?.displayName || 'Admin'\n};\n\nreturn [{ json: successData }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        688,
+        5680
+      ],
+      "id": "2e752460-19df-4223-acf9-e04e64a3a79a",
+      "name": "📊 Extract Post ID"
+    },
+    {
+      "parameters": {
+        "amount": 60
+      },
+      "id": "2f0e60ac-dca9-4328-ad3a-beb221faeb89",
+      "name": "⏱️ Wait Between Posts",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        864,
+        5488
+      ],
+      "webhookId": "1f8be66e-1a85-470e-b2e3-98ed74c9924f"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.success}}",
+              "value2": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "6e23a156-2de6-4f29-bbb2-adcf116dbf54",
+      "name": "✅ Check Success",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        5488
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Store post data and trigger indexing\nconst postData = $json;\nconst tasks = [];\n\n// Ping sitemap for indexing\ntasks.push({\n  type: 'sitemap_ping',\n  url: 'https://www.google.com/ping?sitemap=https://yourblog.blogspot.com/sitemap.xml'\n});\n\n// Store in database (placeholder)\ntasks.push({\n  type: 'store_post',\n  data: {\n    id: postData.postId,\n    url: postData.postUrl,\n    title: postData.title,\n    labels: postData.labels,\n    published: postData.published\n  }\n});\n\n// Analytics event\ntasks.push({\n  type: 'analytics',\n  event: 'post_published',\n  properties: {\n    postId: postData.postId,\n    title: postData.title\n  }\n});\n\nreturn tasks.map(task => ({ json: task }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1296,
+        5360
+      ],
+      "id": "1ffcfd31-725e-45d4-bc1c-c62996183f88",
+      "name": "📌 Post-Publish Actions"
+    },
+    {
+      "parameters": {},
+      "id": "64e2099f-e32c-49f8-bd97-152bc424e081",
+      "name": "🔄 Continue Loop",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1520,
+        5984
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Handle errors and retry logic\nconst error = $json.error || 'Unknown error';\nconst title = $json.title || 'Unknown post';\n\nconsole.error(`Publishing failed for: ${title}`);\nconsole.error(`Error: ${error}`);\n\n// Log error for monitoring\nreturn [{\n  json: {\n    errorLogged: true,\n    title: title,\n    error: error,\n    timestamp: new Date().toISOString(),\n    action: 'manual_review_required'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1296,
+        5568
+      ],
+      "id": "6211b999-0918-401c-ab07-0fa6f5e92e4d",
+      "name": "⚠️ Error Handler"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -6160,
+        8256
+      ],
+      "id": "f8eda7a2-7e12-4da4-9f1b-ec288b1635a1",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "content": "# G_TREND\n",
+        "height": 2160,
+        "width": 5120
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -3200,
+        4768
+      ],
+      "typeVersion": 1,
+      "id": "79d676b6-2d63-4bd1-bc60-e17ec6d3693c",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "# REDDIT\n",
+        "height": 2160,
+        "width": 5120
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -3200,
+        6928
+      ],
+      "typeVersion": 1,
+      "id": "ecb7ebe7-5e3d-4e69-9c08-beecb7d10e68",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize & Score Topics with India Focus\nconst allItems = $input.all();\nconst topics = new Map();\nconst timestamp = new Date();\n\n// Process all sources\nallItems.forEach(item => {\n  const data = item.json;\n  \n  // Extract topics based on source type\n  let extractedTopics = [];\n  \n  // Handle Reddit data\n  if (data.data && data.data.children) {\n    data.data.children.forEach(post => {\n      if (post.data && post.data.title) {\n        extractedTopics.push({\n          title: post.data.title,\n          source: 'reddit',\n          score_base: Math.log10(Math.max(1, post.data.score)) * 5,\n          engagement: post.data.num_comments || 0,\n          url: post.data.url\n        });\n      }\n    });\n  }\n  \n  // Handle RSS feeds\n  if (data.title && !data.data) {\n    extractedTopics.push({\n      title: data.title,\n      source: data.link?.includes('google') ? 'google_trends' : 'news',\n      contentSnippet: data.contentSnippet || '',\n      link: data.link || '',\n      pubDate: data.pubDate || data.isoDate\n    });\n  }\n  \n  // Deduplicate and score topics\n  extractedTopics.forEach(topic => {\n    // Clean and normalize title\n    let cleanTitle = topic.title\n      .replace(/\\s*[-–—]\\s*[^-–—]+$/i, '') // Remove source suffixes\n      .replace(/&[a-z]+;/gi, ' ') // Decode HTML entities\n      .trim();\n    \n    if (cleanTitle.length < 10 || cleanTitle.length > 120) return; // Skip too short/long\n    \n    const key = cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, '').substring(0, 50);\n    \n    if (!topics.has(key)) {\n      topics.set(key, {\n        topic_normalized: cleanTitle,\n        original_title: topic.title,\n        sources: [],\n        score: 0,\n        metadata: {\n          contentSnippet: topic.contentSnippet || '',\n          link: topic.link || topic.url || '',\n          pubDate: topic.pubDate || timestamp.toISOString()\n        }\n      });\n    }\n    \n    const topicObj = topics.get(key);\n    topicObj.sources.push(topic.source);\n    \n    // Base scoring\n    let score = 1;\n    \n    // Source-specific scoring\n    if (topic.source === 'google_trends') score += 10;\n    if (topic.source === 'reddit') score += 5 + (topic.score_base || 0);\n    if (topic.source === 'news') score += 7;\n    \n    // India relevance boost - CRITICAL for Indian audience\n    const indianTerms = [\n      'India', 'Indian', 'Mumbai', 'Delhi', 'Bangalore', 'Bengaluru', 'Chennai', 'Kolkata',\n      'Hyderabad', 'Pune', 'Ahmedabad', 'Jaipur', 'Lucknow', 'Modi', 'BJP', 'Congress',\n      'Bollywood', 'Cricket', 'IPL', 'BCCI', 'Sensex', 'Nifty', 'Rupee', 'RBI', 'GST',\n      'Diwali', 'Holi', 'Festival', 'IIT', 'IIM', 'UPSC', 'JEE', 'NEET'\n    ];\n    \n    indianTerms.forEach(term => {\n      if (cleanTitle.toLowerCase().includes(term.toLowerCase())) {\n        score += 15; // Strong boost for Indian content\n      }\n    });\n    \n    // Multi-source boost\n    const uniqueSources = new Set(topicObj.sources).size;\n    if (uniqueSources > 1) score += uniqueSources * 3;\n    \n    // Recency boost (if timestamp available)\n    if (topic.pubDate) {\n      const hoursAgo = (timestamp - new Date(topic.pubDate)) / 3600000;\n      const recencyScore = Math.max(0, 20 * Math.exp(-hoursAgo / 24));\n      score += recencyScore;\n    }\n    \n    // Engagement boost for Reddit\n    if (topic.engagement) {\n      score += Math.min(10, topic.engagement / 50);\n    }\n    \n    topicObj.score += score;\n  });\n});\n\n// Convert to array and sort\nconst scoredTopics = Array.from(topics.values());\nscoredTopics.sort((a, b) => b.score - a.score);\n\n// Add metadata and return\nconst output = scoredTopics.map((topic, index) => ({\n  json: {\n    ...topic,\n    rank: index + 1,\n    timestamp: timestamp.toISOString(),\n    uniqueId: `${Date.now()}_${index}`,\n    processingPriority: index < 3 ? 'high' : 'backup'\n  }\n}));\n\nreturn output;\n\n// Comment: This scoring system heavily favors Indian content and trending topics\n// Multi-source validation ensures topic relevance\n// Engagement metrics from Reddit provide social proof"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3024,
+        8176
+      ],
+      "id": "f4cfbc18-617e-41f3-9911-f6924dde83c5",
+      "name": "🧮 Normalize & Score Topics1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pick Top N Topics for Processing\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\nconst allTopics = $input.all();\nconst postCount = config.post_count || 3;\n\n// Sort by score if not already sorted\nallTopics.sort((a, b) => (b.json.score || 0) - (a.json.score || 0));\n\n// Take top N topics\nconst selectedTopics = allTopics.slice(0, postCount);\n\n// Add batch processing metadata\nconst batchId = Date.now().toString(36);\n\nconst output = selectedTopics.map((topic, index) => ({\n  json: {\n    ...topic.json,\n    batchId: batchId,\n    batchPosition: index + 1,\n    totalInBatch: selectedTopics.length,\n    estimatedProcessingTime: 180000 * (index + 1), // 3 minutes per post\n    processingOrder: index\n  }\n}));\n\nreturn output;\n\n// Comment: Selecting top topics based on score ensures best content\n// Batch metadata helps track processing state"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2784,
+        8176
+      ],
+      "id": "cbe7b405-87b5-4d40-ad16-e8ee14424f8f",
+      "name": "📊 Pick Top Topics1"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "9f1d73f0-d0b5-4dc6-9212-e667993bee53",
+      "name": "🔁 Loop Topics (Split In Batches)1",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -2400,
+        8176
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are an expert Indian content editor specializing in SEO-optimized headlines.\n\nTopic: {{$json.topic_normalized}}\nNews Context: {{$json.newsContext.title}}\n\nGenerate ONE perfect blog post title following these rules:\n- Length: 55-65 characters (strict limit)\n- Style: Sentence case (only first word and proper nouns capitalized)\n- Include the primary keyword naturally\n- Appeal to Indian readers with local context when relevant\n- No clickbait, emojis, or excessive punctuation\n- Clear and informative while being engaging\n\nOutput ONLY the title text, nothing else.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -1072,
+        7328
+      ],
+      "id": "61f60fa4-6b73-464f-bac9-568910d1093a",
+      "name": "🤖 AI: Title Generator1"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are an SEO expert specializing in the Indian market.\n\nTopic: {{$json.topic_normalized}}\nNews: {{$json.newsContext.title}}\n\nGenerate comprehensive SEO keywords. Return ONLY valid JSON:\n\n{\n  \"primary\": \"single best keyword phrase\",\n  \"keywords\": [\"15 related keywords focusing on Indian search patterns\"],\n  \"long_tail\": [\"8 long-tail queries Indians would search\"],\n  \"lsi\": [\"5 LSI/semantic keywords\"],\n  \"questions\": [\"5 question-based searches\"]\n}\n\nFocus on:\n- Indian English usage\n- Local search intent\n- High-volume terms\n- Commercial + informational intent mix",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -1056,
+        7616
+      ],
+      "id": "c4e39b2b-385c-46ef-9628-22ad15e70bab",
+      "name": "🔍 AI: SEO Keywords1"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Write a compelling meta description for Indian readers.\n\nTopic: {{$json.topic_normalized}}\nContext: {{$json.newsContext.contentSnippet}}\n\nRequirements:\n- Length: 150-160 characters exactly\n- Include primary keyword naturally\n- Appeal to Indian audience\n- Create urgency or value proposition\n- No quotes, emojis, or brand names\n\nOutput ONLY the meta description text.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -1056,
+        7760
+      ],
+      "id": "4c4ac851-c525-4dac-9c0d-32c654a30f93",
+      "name": "📝 AI: Meta Description1"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a world-class content writer creating engaging blog posts for Indian readers.\n\nTopic: {{$json.topic_normalized}}\nNews Context: {{$json.newsContext.contentSnippet}}\nPublisher: {{$json.newsContext.publisher}}\n\nCreate a comprehensive 2000+ word blog post with this EXACT structure:\n\n# {{$json.topic_normalized}}\n\n## Introduction (150-200 words)\n- Start with a compelling hook or statistic\n- Introduce the topic's relevance to Indian readers\n- Preview what the article will cover\n- Include a personal touch or relatable scenario\n\n## Main Section 1: Current Situation (400-500 words)\n- Explain the latest developments\n- Include Indian context and examples\n- Use data and statistics where relevant\n- Break into 2-3 paragraphs for readability\n\n## Main Section 2: Impact and Analysis (400-500 words)\n- Analyze implications for India/Indians\n- Compare with global trends\n- Include expert opinions (attributed)\n- Provide unique insights\n\n## Main Section 3: Practical Applications (400-500 words)\n- How this affects daily life\n- Actionable advice for readers\n- Indian-specific tips and strategies\n- Real-world examples\n\n## Main Section 4: Future Outlook (300-400 words)\n- Predictions and trends\n- Opportunities for Indians\n- Challenges to consider\n- Expert forecasts\n\n## Key Takeaways\n- 7-10 bullet points summarizing main points\n- Focus on actionable insights\n- Include important numbers/statistics\n\n## Step-by-Step Guide (if applicable)\n1. First step with explanation\n2. Second step with details\n3. Continue for 5-7 total steps\n4. Include tips for each step\n5. Mention common mistakes to avoid\n\n## Comparison Table (if relevant)\nCreate a comparison between 2-3 options/aspects\n\n## Frequently Asked Questions\n\n### Question 1?\nDetailed answer (100-150 words) with Indian context.\n\n### Question 2?\nComprehensive answer addressing common concerns.\n\n### Question 3?\nPractical answer with examples.\n\n### Question 4?\nTechnical or detailed explanation.\n\n### Question 5?\nForward-looking answer about future implications.\n\n## Conclusion (150-200 words)\n- Summarize key points\n- Reinforce main message\n- Call to action for readers\n- Future considerations\n- End with thought-provoking statement\n\n## Additional Guidelines:\n- Use Indian English (colour not color, programme not program)\n- Include Indian examples (cities, companies, personalities)\n- Reference Indian culture, festivals, or customs where relevant\n- Mention prices in INR (₹) if applicable\n- Use conversational but professional tone\n- Include transitional phrases between sections\n- Add personal touches like \"In my experience\" or \"I've noticed\"\n- Use storytelling elements\n- Avoid AI-sounding phrases\n- Be factual and neutral, not promotional\n- Include current year (2024/2025) references\n\nOutput in clean Markdown format. Make it engaging, informative, and valuable for Indian readers.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -1056,
+        7920
+      ],
+      "id": "7ad15e62-94ed-46e9-bb2f-c8200347fc7d",
+      "name": "📄 AI: Full Content1"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1296,
+        7392
+      ],
+      "id": "451d30ce-a14e-4484-b29c-d71ff40ed529",
+      "name": "🤖 Gemini Model (Title)1",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1296,
+        7552
+      ],
+      "id": "da4caa83-3458-4b3b-8760-5e99407af554",
+      "name": "🤖 Gemini Model (SEO)1",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1296,
+        7744
+      ],
+      "id": "280d71c3-59b4-458f-a411-126e67008e08",
+      "name": "🤖 Gemini Model (Meta)1",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1296,
+        7920
+      ],
+      "id": "97330eeb-5d6e-4687-8347-9ee09563d600",
+      "name": "🤖 Gemini Model (Content)1",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI Title Output\nconst titleText = $json.text || '';\nconst topic = $items('🔁 Loop Topics (Split In Batches)1')[0]?.json || {};\n\n// Clean and validate title\nlet finalTitle = titleText.trim();\n\n// Remove any quotes if AI added them\nfinalTitle = finalTitle.replace(/^[\"']|[\"']$/g, '');\n\n// Ensure proper length\nif (finalTitle.length < 30 || finalTitle.length > 70) {\n  // Fallback to topic if title is invalid\n  finalTitle = topic.topic_normalized || 'Latest Updates and Insights for Indian Readers';\n}\n\n// Ensure sentence case\nfinalTitle = finalTitle.charAt(0).toUpperCase() + finalTitle.slice(1);\n\nreturn [{\n  json: {\n    ...topic,\n    title: finalTitle,\n    titleGenerated: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -704,
+        7312
+      ],
+      "id": "a74a61c0-1614-4dc4-8e26-9461c4c452d5",
+      "name": "📋 Parse AI Title1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse SEO Keywords JSON\nconst seoText = $json.text || '{}';\nconst topic = $items('📋 Parse AI Title1')[0]?.json || {};\n\n// Enhanced JSON parsing with better error handling\nfunction parseJSON(text) {\n  try {\n    // First attempt: direct parse\n    return JSON.parse(text);\n  } catch {\n    try {\n      // Second attempt: extract JSON from text\n      const match = text.match(/{[\\s\\S]*}/);\n      if (match) {\n        return JSON.parse(match[0]);\n      }\n    } catch {\n      // Third attempt: fix common issues\n      let fixed = text\n        .replace(/[\\u201C\\u201D]/g, '\"') // Replace smart quotes\n        .replace(/[\\u2018\\u2019]/g, \"'\") // Replace smart apostrophes\n        .replace(/'/g, '\"') // Replace single quotes\n        .replace(/([a-zA-Z_][a-zA-Z0-9_]*)\\s*:/g, '\"$1\":') // Add quotes to keys\n        .replace(/,\\s*([}\\]])/g, '$1') // Remove trailing commas\n        .replace(/\\n/g, '') // Remove newlines\n        .trim();\n      \n      try {\n        return JSON.parse(fixed);\n      } catch {\n        // Fallback: return null\n        return null;\n      }\n    }\n  }\n}\n\nlet seoData = parseJSON(seoText);\n\n// Enhanced defaults with better keyword generation\nif (!seoData || !seoData.primary) {\n  const topicNormalized = topic.topic_normalized || 'trending topic';\n  \n  // Generate more specific keywords based on topic\n  const baseKeywords = [\n    topicNormalized,\n    `${topicNormalized} India`,\n    `${topicNormalized} news`,\n    `${topicNormalized} latest`,\n    `${topicNormalized} updates`,\n    `${topicNormalized} 2024`,\n    `${topicNormalized} 2025`,\n    'India', 'latest', 'updates', 'news', \n    'insights', 'analysis', 'trends', 'breaking'\n  ];\n  \n  seoData = {\n    primary: `${topicNormalized} India`,\n    keywords: baseKeywords.filter(Boolean).slice(0, 15),\n    long_tail: [\n      `${topicNormalized} in India today`,\n      `latest ${topicNormalized} news India`,\n      `${topicNormalized} updates 2024 India`,\n      `how ${topicNormalized} affects Indians`,\n      `${topicNormalized} explained in hindi`,\n      `${topicNormalized} impact on India`,\n      `${topicNormalized} Indian perspective`,\n      `what is ${topicNormalized} in India`\n    ].filter(Boolean).slice(0, 8),\n    lsi: [\n      'related', 'similar', 'context', 'background', \n      'details', 'information', 'guide', 'overview'\n    ],\n    questions: [\n      `What is ${topicNormalized}?`,\n      `How does ${topicNormalized} work in India?`,\n      `Why is ${topicNormalized} important for Indians?`,\n      `When will ${topicNormalized} affect India?`,\n      `Who is involved in ${topicNormalized} in India?`\n    ].slice(0, 5)\n  };\n}\n\n// Clean up any undefined or empty values\nif (seoData.keywords) {\n  seoData.keywords = seoData.keywords.filter(k => k && k.length > 2);\n}\nif (seoData.long_tail) {\n  seoData.long_tail = seoData.long_tail.filter(k => k && k.length > 5);\n}\n\nreturn [{\n  json: {\n    ...topic,\n    seo: seoData,\n    seoGenerated: true\n  }\n}];\n\n// Comment: Enhanced parsing with better error handling and keyword generation\n// Smart quotes handling added for better compatibility\n// India-focused keywords for better local SEO"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -672,
+        7600
+      ],
+      "id": "a02c227c-70d9-46a2-9415-378b3171584b",
+      "name": "🔍 Parse SEO Keywords1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Meta Description\nconst metaText = $json.text || '';\nconst topic = $items('🔍 Parse SEO Keywords1')[0]?.json || {};\n// Clean and validate meta description\nlet metaDescription = metaText.trim();\n\n// Remove quotes if present\nmetaDescription = metaDescription.replace(/^[\"']|[\"']$/g, '');\n\n// Validate length and provide fallback\nif (metaDescription.length < 120 || metaDescription.length > 170) {\n  const primary = topic.seo?.primary || topic.topic_normalized || 'India';\n  metaDescription = `Discover the latest updates on ${primary}. Comprehensive analysis, expert insights, and practical information for Indian readers. Updated ${new Date().toLocaleDateString('en-IN')}.`;\n  \n  // Trim to proper length\n  if (metaDescription.length > 160) {\n    metaDescription = metaDescription.substring(0, 157) + '...';\n  }\n}\n\nreturn [{\n  json: {\n    ...topic,\n    metaDescription: metaDescription,\n    metaGenerated: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -672,
+        7744
+      ],
+      "id": "efaf47b0-b94a-4ef3-a4b5-387e7d173cf1",
+      "name": "📝 Parse Meta Description1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Full Content and Enrich\nconst contentText = $json.text || '';\nconst topic = $items('📝 Parse Meta Description1')[0]?.json || {};\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Clean content\nlet content = contentText.trim();\n\n// Ensure minimum word count\nconst wordCount = content.split(/\\s+/).filter(Boolean).length;\nconst minWordCount = config.min_word_count || 2000; // Default to 2000 if not set\n\nif (wordCount < minWordCount) {\n  // Add additional sections to meet word count\n  const additionalContent = `\n\n## Expert Insights\n\nIndustry experts across India are closely watching these developments. The implications extend beyond immediate impacts, potentially reshaping how Indians approach ${topic.topic_normalized}. Market analysts predict significant changes in consumer behavior and business strategies.\n\nThe Indian market, with its unique characteristics and rapid digital adoption, presents both opportunities and challenges. Stakeholders across various sectors are adapting their strategies to leverage emerging trends while mitigating risks.\n\n## Regional Impact Across India\n\nDifferent regions of India are experiencing varying impacts:\n\n- **North India**: Delhi NCR and surrounding areas are seeing rapid adoption and implementation.\n- **South India**: Tech hubs like Bangalore and Hyderabad are leading innovation in this space.\n- **West India**: Mumbai's financial sector is closely monitoring developments for investment opportunities.\n- **East India**: Kolkata and emerging cities are gradually embracing these changes.\n\nEach region brings its unique perspective and approach, contributing to India's diverse response to ${topic.topic_normalized}.\n\n## Historical Context\n\nUnderstanding the historical context helps appreciate current developments. India's journey in this domain has been marked by several milestones:\n\n1. Initial introduction and early adoption phases\n2. Government policy interventions and regulatory frameworks\n3. Private sector innovation and investment\n4. Current state and future trajectory\n\nThis evolution reflects India's growing importance in the global landscape.\n\n## Economic Implications\n\nThe economic impact of ${topic.topic_normalized} on India cannot be overstated. Key areas affected include:\n\n- **GDP Growth**: Potential contribution to national economic growth\n- **Employment**: Job creation and skill development opportunities\n- **Investment**: Both domestic and foreign investment trends\n- **Innovation**: Spurring technological advancement and startup ecosystem\n\n## Social and Cultural Dimensions\n\nBeyond economics, the social and cultural implications are profound. Indian society's response reflects:\n\n- Traditional values meeting modern challenges\n- Generational differences in adoption and acceptance\n- Urban-rural divide and efforts to bridge gaps\n- Cultural adaptation and localization of global trends\n`;\n  \n  content += additionalContent;\n}\n\n// Add internal link placeholder\nif (config.enable_internal_links) {\n  const internalLinkSection = `\n\n**Related Reading**: Check out our previous analysis on similar topics for deeper insights into India's evolving landscape.`;\n  \n  // Insert after introduction (find first ## and insert before second ##)\n  const sections = content.split(/^##\\s/m);\n  if (sections.length > 2) {\n    sections[1] += internalLinkSection;\n    content = sections.join('## ');\n  }\n}\n\n// Generate slug\nconst slug = (topic.title || topic.topic_normalized || 'post')\n  .toLowerCase()\n  .replace(/[^a-z0-9]+/g, '-')\n  .replace(/^-|-$/g, '')\n  .substring(0, 60);\n\n// Calculate reading time\nconst finalWordCount = content.split(/\\s+/).filter(Boolean).length;\nconst readingTime = Math.ceil(finalWordCount / 200); // 200 words per minute\n\n// Create schema.org structured data\nconst schema = {\n  \"@context\": \"https://schema.org\",\n  \"@type\": \"BlogPosting\",\n  \"@id\": `https://yourblog.com/${slug}`,\n  \"headline\": topic.title || topic.topic_normalized || 'Blog Post',\n  \"description\": topic.metaDescription || 'Read our latest insights and analysis',\n  \"datePublished\": new Date().toISOString(),\n  \"dateModified\": new Date().toISOString(),\n  \"author\": {\n    \"@type\": \"Person\",\n    \"name\": \"Content Team\",\n    \"url\": \"https://yourblog.com/about\"\n  },\n  \"publisher\": {\n    \"@type\": \"Organization\",\n    \"name\": \"Your Blog\",\n    \"logo\": {\n      \"@type\": \"ImageObject\",\n      \"url\": \"https://yourblog.com/logo.png\"\n    }\n  },\n  \"keywords\": topic.seo?.keywords?.join(', ') || '',\n  \"articleSection\": \"Trending\",\n  \"inLanguage\": \"en-IN\",\n  \"wordCount\": finalWordCount\n};\n\nreturn [{\n  json: {\n    ...topic,\n    content: content,\n    contentMetadata: {\n      wordCount: finalWordCount,\n      readingTime: readingTime,\n      slug: slug,\n      schema: schema\n    },\n    contentGenerated: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -672,
+        7904
+      ],
+      "id": "8507e91c-a036-4a2c-9797-afcda4bfe103",
+      "name": "📄 Parse Full Content1"
+    },
+    {
+      "parameters": {
+        "url": "=https://www.reddit.com/search.json?q={{ $json.topic_normalized }}&sort=hot&t=day&limit=25",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "5d07da9b-340f-4b64-99f8-38dd961ed4cf",
+      "name": "🖼️ Reddit Image Search1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1920,
+        8512
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "=https://www.googleapis.com/customsearch/v1?searchType=image&q={{ $json.topic_normalized }}&cx=5703af34f95a84f46&key=AIzaSyAL4lLkmKB0ZxI_9HxdjIPLr_TCaDyU2KU&num=10&safe=active&imgSize=large&imgType=photo&rights=cc_publicdomain|cc_attribute|cc_sharealike|cc_noncommercial|cc_nonderived",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "5be2eda8-1679-4287-b031-aec890f5d83d",
+      "name": "🔍 Google CSE Image Search1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1920,
+        8656
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract Reddit Images with better error handling\nconst redditData = $json;\nconst images = [];\n\n// Check if we have valid Reddit data\nif (!redditData || !redditData.data || !redditData.data.children) {\n  console.log('No Reddit data found:', redditData);\n  return [{ json: { error: 'No Reddit data returned', source: 'reddit' } }];\n}\n\nif (redditData.data.children.length === 0) {\n  console.log('Reddit returned empty results');\n  return [{ json: { error: 'No Reddit posts found', source: 'reddit' } }];\n}\n\n// Process Reddit posts\nredditData.data.children.forEach(child => {\n  const post = child.data;\n  \n  // Direct image posts\n  if (post.post_hint === 'image' && post.url) {\n    images.push({\n      json: {\n        url: post.url,\n        title: post.title,\n        source: 'reddit',\n        width: post.preview?.images?.[0]?.source?.width,\n        height: post.preview?.images?.[0]?.source?.height,\n        score: post.score || 0\n      }\n    });\n  }\n  \n  // Gallery images\n  if (post.is_gallery && post.media_metadata) {\n    Object.values(post.media_metadata).forEach(media => {\n      if (media.s && media.s.u) {\n        images.push({\n          json: {\n            url: media.s.u.replace(/&amp;/g, '&'),\n            title: post.title,\n            source: 'reddit_gallery',\n            width: media.s.x,\n            height: media.s.y\n          }\n        });\n      }\n    });\n  }\n  \n  // Preview images\n  if (post.preview && post.preview.images) {\n    post.preview.images.forEach(img => {\n      if (img.source && img.source.url) {\n        images.push({\n          json: {\n            url: img.source.url.replace(/&amp;/g, '&'),\n            title: post.title,\n            source: 'reddit_preview',\n            width: img.source.width,\n            height: img.source.height\n          }\n        });\n      }\n    });\n  }\n});\n\nif (images.length === 0) {\n  return [{ json: { error: 'No images found in Reddit posts', source: 'reddit' } }];\n}\n\nreturn images;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1728,
+        8512
+      ],
+      "id": "4a0d2c31-20d3-4e19-a6d6-3cf25ad427cd",
+      "name": "📦 Extract Reddit Images1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract Google CSE Images\nconst cseData = $json;\nconst images = [];\n\nif (cseData && cseData.items) {\n  cseData.items.forEach(item => {\n    if (item.link) {\n      images.push({\n        json: {\n          url: item.link,\n          title: item.title || '',\n          source: 'google_cse',\n          contextLink: item.image?.contextLink,\n          width: item.image?.width,\n          height: item.image?.height,\n          mime: item.mime,\n          fileFormat: item.fileFormat\n        }\n      });\n    }\n  });\n}\n\nreturn images.length > 0 ? images : [{ json: { error: 'No CSE images found' } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1728,
+        8656
+      ],
+      "id": "90f5a83d-e263-4374-98a8-40b1628faf99",
+      "name": "📦 Extract CSE Images1"
+    },
+    {
+      "parameters": {},
+      "id": "ec72eacc-369b-48dc-a803-2c90434ef0c8",
+      "name": "🔀 Merge Image Sources1",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        -1520,
+        8592
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filter & Deduplicate Images\nconst allImages = $input.all();\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Enhanced allowed formats and blocked domains\nconst allowedFormats = /\\.(jpg|jpeg|png|webp|gif|svg|bmp)(\\?.*)?$/i;\nconst blockedDomains = [\n  'pinterest.com', 'pinimg.com',\n  'shutterstock.com', 'gettyimages.com', 'istockphoto.com',\n  'dreamstime.com', 'alamy.com', 'adobe.com',\n  '123rf.com', 'depositphotos.com', 'freepik.com'\n];\n\n// Configurable dimensions with fallback\nconst minWidth = config.min_image_width || 400; // Lowered minimum\nconst minHeight = config.min_image_height || 300; // Lowered minimum\nconst maxImages = config.max_images || 20;\n\n// Process and filter images\nconst processedImages = [];\nconst seenUrls = new Set();\n\nallImages.forEach(item => {\n  const img = item.json;\n  \n  // Skip error items\n  if (!img.url || img.error) return;\n  \n  // Clean URL\n  let imageUrl = String(img.url);\n  \n  // Normalize URL\n  let normalizedUrl = imageUrl.toLowerCase();\n  try {\n    const urlObj = new URL(imageUrl);\n    normalizedUrl = urlObj.hostname + urlObj.pathname;\n  } catch (e) {\n    normalizedUrl = imageUrl.toLowerCase();\n  }\n  \n  // Check if already seen\n  if (seenUrls.has(normalizedUrl)) return;\n  \n  // Check format - be lenient\n  if (!allowedFormats.test(imageUrl) && \n      !imageUrl.includes('wikimedia.org') && \n      !imageUrl.includes('upload.wikimedia.org')) {\n    return;\n  }\n  \n  // Check blocked domains\n  const isBlocked = blockedDomains.some(domain => \n    normalizedUrl.includes(domain.toLowerCase())\n  );\n  if (isBlocked) return;\n  \n  // Parse dimensions with defaults for undefined\n  const width = parseInt(img.width) || 1200;\n  const height = parseInt(img.height) || 630;\n  \n  // Only skip if dimensions are explicitly too small\n  if (img.width !== undefined && img.width !== \"[undefined]\" && width < minWidth) return;\n  if (img.height !== undefined && img.height !== \"[undefined]\" && height < minHeight) return;\n  \n  // Skip obvious square icons\n  const aspectRatio = width / height;\n  if (aspectRatio > 0.95 && aspectRatio < 1.05 && width < 500) {\n    return;\n  }\n  \n  // Add to processed list\n  seenUrls.add(normalizedUrl);\n  processedImages.push({\n    url: imageUrl,\n    title: img.title || '',\n    source: img.source || 'unknown',\n    width: width,\n    height: height,\n    mime: img.mime || 'image/jpeg',\n    contextLink: img.contextLink || '',\n    aspectRatio: aspectRatio.toFixed(2)\n  });\n  \n  if (processedImages.length >= maxImages) {\n    return;\n  }\n});\n\n// Sort by quality\nprocessedImages.sort((a, b) => {\n  const scoreA = (a.width * a.height) * (a.source === 'google_cse' ? 1.5 : 1);\n  const scoreB = (b.width * b.height) * (b.source === 'google_cse' ? 1.5 : 1);\n  return scoreB - scoreA;\n});\n\nreturn processedImages.slice(0, maxImages).map(img => ({ json: img }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1328,
+        8592
+      ],
+      "id": "b878be20-bbf9-493e-9b24-dcf81d4da76a",
+      "name": "🔍 Filter & Dedupe Images1",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Select Hero & Gallery Images\nconst filteredImages = $input.all();\nconst topic = $items('📊 Pick Top Topics1')[0]?.json || {}; // Changed reference\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Score images for selection\nfunction scoreImage(img) {\n  let score = 0;\n  \n  const width = img.json.width || 1200;\n  const height = img.json.height || 630;\n  const pixels = width * height;\n  \n  if (pixels > 2000000) score += 30;\n  else if (pixels > 1000000) score += 20;\n  else if (pixels > 500000) score += 10;\n  \n  const aspectRatio = width / height;\n  if (aspectRatio >= 1.3 && aspectRatio <= 1.8) score += 15;\n  \n  if (img.json.source === 'google_cse') score += 25;\n  else if (img.json.source === 'reddit') score += 10;\n  \n  const url = img.json.url || '';\n  if (url.includes('.jpg') || url.includes('.jpeg')) score += 5;\n  \n  return score;\n}\n\n// Sort by score\nconst scoredImages = filteredImages.map(img => ({\n  ...img.json,\n  score: scoreImage(img)\n}));\n\nscoredImages.sort((a, b) => b.score - a.score);\n\n// Select images\nconst imageCount = config.image_count || 6;\nconst hero = scoredImages[0] || null;\nconst gallery = scoredImages.slice(1, imageCount);\n\n// Fallback if no images found\nif (!hero) {\n  const fallbackHero = {\n    url: `https://via.placeholder.com/1200x630/6366f1/ffffff?text=${encodeURIComponent(topic.topic_normalized || 'Blog Post')}`,\n    title: 'Placeholder Image',\n    source: 'placeholder',\n    width: 1200,\n    height: 630\n  };\n  \n  return [{\n    json: {\n      hero: fallbackHero,\n      gallery: [],\n      imageCount: 1,\n      hasImages: false\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    hero: hero,\n    gallery: gallery,\n    imageCount: gallery.length + 1,\n    hasImages: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1136,
+        8592
+      ],
+      "id": "6dda4a30-9dc2-42fb-9bed-06bca3536084",
+      "name": "🎨 Select Hero & Gallery1"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Generate alt text and captions for blog images about: {{ $json.topic_normalized || \"trending topic\" }}\n\nImages to describe:\n1. Hero image (main featured image)\n{{ $json.gallery && $json.gallery.length > 0 ? $json.gallery.map((item, index) => `${index + 2}. Content image ${index + 1}`).join('\\n') : '' }}\n\nFor each image, provide:\n- Alt text: 5-14 words describing the image for accessibility\n- Caption: Under 70 characters, adds context for Indian readers\n\nOutput as JSON:\n{\n  \"items\": [\n    {\"type\": \"hero\", \"alt\": \"...\", \"caption\": \"...\"},\n    {\"type\": \"content\", \"alt\": \"...\", \"caption\": \"...\"}\n  ]\n}\n\nFocus on Indian context and make descriptions relevant to the topic.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -896,
+        8592
+      ],
+      "id": "4a542beb-fee1-465f-8ce8-84372f63c77f",
+      "name": "🏷️ AI: ALT Text & Captions1"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1040,
+        8864
+      ],
+      "id": "17a5bba0-327c-4d15-98ad-f008cfd3dbda",
+      "name": "🤖 Gemini Model (ALT)1",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse ALT Text JSON\nconst altText = $json.text || '{}';\nconst images = $items('🎨 Select Hero & Gallery1')[0]?.json || {};\n\n// Parse JSON\nfunction parseJSON(text) {\n  try {\n    return JSON.parse(text);\n  } catch {\n    const match = text.match(/{[\\s\\S]*}/);\n    if (match) {\n      try {\n        return JSON.parse(match[0]);\n      } catch {}\n    }\n    return null;\n  }\n}\n\nconst altData = parseJSON(altText);\n\n// Map alt text to images\nlet finalImages = { ...images };\n\nif (altData && altData.items) {\n  // Apply alt text to hero\n  if (finalImages.hero && altData.items[0]) {\n    finalImages.hero.alt = altData.items[0].alt || 'Featured image';\n    finalImages.hero.caption = altData.items[0].caption || '';\n  }\n  \n  // Apply alt text to gallery\n  if (finalImages.gallery) {\n    finalImages.gallery = finalImages.gallery.map((img, index) => {\n      const altItem = altData.items[index + 1] || {};\n      return {\n        ...img,\n        alt: altItem.alt || `Image ${index + 1}`,\n        caption: altItem.caption || ''\n      };\n    });\n  }\n} else {\n  // Fallback alt text - using Pick Top Topics as source\n  const topic = $items('📊 Pick Top Topics1')[0]?.json?.topic_normalized || 'content';\n  \n  if (finalImages.hero) {\n    finalImages.hero.alt = `Featured image for ${topic}`;\n    finalImages.hero.caption = `Visual representation of ${topic}`;\n  }\n  \n  if (finalImages.gallery) {\n    finalImages.gallery = finalImages.gallery.map((img, index) => ({\n      ...img,\n      alt: `${topic} related image ${index + 1}`,\n      caption: `Additional context for ${topic}`\n    }));\n  }\n}\n\nreturn [{ json: finalImages }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -544,
+        8592
+      ],
+      "id": "f3aa5422-b52d-4832-813c-66838a2f5e7b",
+      "name": "🏷️ Parse ALT Text1"
+    },
+    {
+      "parameters": {
+        "numberInputs": 6
+      },
+      "id": "7cda476a-09b7-46af-9e3f-d329c37e7054",
+      "name": "🔀 Merge All Outputs1",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.1,
+      "position": [
+        -288,
+        7696
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Final Record with All Data\nconst mergedData = $input.all();\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Extract data from different branches\nlet finalData = {};\n\nmergedData.forEach(item => {\n  Object.assign(finalData, item.json);\n});\n\n// Ensure we have all required fields\nconst postTitle = finalData.title || finalData.topic_normalized || 'Latest Updates';\nconst slug = postTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').substring(0, 60);\n\n// Compile labels for Blogger\nconst labels = [];\n\n// Add primary keyword\nif (finalData.seo?.primary) {\n  labels.push(finalData.seo.primary);\n}\n\n// Add top keywords\nif (finalData.seo?.keywords) {\n  labels.push(...finalData.seo.keywords.slice(0, 5));\n}\n\n// Add topic words\nconst topicWords = (finalData.topic_normalized || '')\n  .split(' ')\n  .filter(w => w.length > 4)\n  .slice(0, 3);\nlabels.push(...topicWords);\n\n// Add fixed labels\nlabels.push('India', 'Trending', new Date().getFullYear().toString());\n\n// Remove duplicates and limit\nconst uniqueLabels = [...new Set(labels)].slice(0, 20);\n\n// Build final record\nconst finalRecord = {\n  // Basic info\n  postTitle: postTitle,\n  slug: slug,\n  \n  // Topic and context\n  topic: finalData.topic_normalized,\n  newsContext: finalData.newsContext || {},\n  \n  // SEO\n  seo: finalData.seo || {},\n  metaDescription: finalData.metaDescription || '',\n  \n  // Content\n  content: finalData.content || '',\n  contentMetadata: finalData.contentMetadata || {},\n  \n  // Images\n  images: {\n    hero: finalData.hero || null,\n    gallery: finalData.gallery || []\n  },\n  \n  // Blogger specific\n  labels: uniqueLabels,\n  blogId: config.blogger_blog_id,\n  \n  // Config\n  config: config,\n  \n  // Tracking\n  uniqueId: finalData.uniqueId || Date.now().toString(),\n  batchId: finalData.batchId,\n  processingOrder: finalData.processingOrder || 0,\n  timestamp: new Date().toISOString()\n};\n\nreturn [{ json: finalRecord }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -64,
+        7744
+      ],
+      "id": "707488bc-a3ba-4cb8-8f7e-715bcc6b7cd4",
+      "name": "🏗️ Build Final Record1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format Content for Blogger with Enhanced HTML\nconst data = $json;\nconst config = data.config || {};\n\n// Convert Markdown to HTML\nfunction markdownToHTML(markdown) {\n  let html = markdown;\n  \n  // Headers\n  html = html.replace(/^### (.*?)$/gm, '<h3>$1</h3>');\n  html = html.replace(/^## (.*?)$/gm, '<h2>$1</h2>');\n  html = html.replace(/^# (.*?)$/gm, '<h1>$1</h1>');\n  \n  // Bold and italic\n  html = html.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');\n  html = html.replace(/\\*([^*]+)\\*/g, '<em>$1</em>');\n  \n  // Links\n  html = html.replace(/\\[([^\\]]+)\\]\\(([^)]+)\\)/g, '<a href=\"$2\" target=\"_blank\" rel=\"noopener\">$1</a>');\n  \n  // Lists\n  html = html.replace(/^\\* (.+)$/gm, '<li>$1</li>');\n  html = html.replace(/(<li>.*<\\/li>)/s, '<ul>$1</ul>');\n  html = html.replace(/^\\d+\\. (.+)$/gm, '<li>$1</li>');\n  html = html.replace(/(<li>.*<\\/li>)/s, '<ol>$1</ol>');\n  \n  // Paragraphs\n  html = html.replace(/\\n\\n/g, '</p><p>');\n  html = '<p>' + html + '</p>';\n  \n  // Clean up\n  html = html.replace(/<p><\\/p>/g, '');\n  html = html.replace(/<p>(<h[1-3]>)/g, '$1');\n  html = html.replace(/(<\\/h[1-3]>)<\\/p>/g, '$1');\n  \n  return html;\n}\n\n// Start building HTML content\nlet finalHTML = '';\n\n// Add custom styles\nfinalHTML += `\n<style>\n  .blog-container { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.8; color: #333; }\n  .hero-image { width: 100%; max-width: 800px; height: auto; margin: 20px auto; display: block; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }\n  .content-image { width: 100%; max-width: 600px; height: auto; margin: 20px auto; display: block; border-radius: 6px; }\n  .image-caption { text-align: center; font-size: 0.9em; color: #666; font-style: italic; margin-top: 5px; }\n  h1 { color: #1a1a1a; font-size: 2em; margin-bottom: 20px; }\n  h2 { color: #2c3e50; font-size: 1.5em; margin: 30px 0 15px; padding-bottom: 10px; border-bottom: 2px solid #e0e0e0; }\n  h3 { color: #34495e; font-size: 1.2em; margin: 20px 0 10px; }\n  blockquote { border-left: 4px solid #3498db; padding-left: 20px; margin: 20px 0; color: #555; font-style: italic; }\n  .highlight { background-color: #fff3cd; padding: 2px 4px; border-radius: 3px; }\n  .faq-section { background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 30px 0; }\n  .faq-question { font-weight: bold; color: #2c3e50; margin-bottom: 10px; }\n  .source-section { margin-top: 40px; padding: 20px; background: #f0f0f0; border-radius: 8px; }\n  table { width: 100%; border-collapse: collapse; margin: 20px 0; }\n  th, td { padding: 12px; border: 1px solid #ddd; text-align: left; }\n  th { background: #3498db; color: white; }\n  @media (max-width: 768px) {\n    h1 { font-size: 1.5em; }\n    h2 { font-size: 1.2em; }\n    .hero-image, .content-image { border-radius: 0; }\n  }\n</style>\n`;\n\n// Start container\nfinalHTML += '<div class=\"blog-container\">';\n\n// Add hero image\nif (data.images?.hero) {\n  finalHTML += `\n    <img src=\"${data.images.hero.url}\" \n         alt=\"${data.images.hero.alt || data.postTitle}\" \n         class=\"hero-image\" \n         loading=\"eager\">\n    ${data.images.hero.caption ? `<p class=\"image-caption\">${data.images.hero.caption}</p>` : ''}\n  `;\n}\n\n// Convert and enhance content\nlet processedContent = markdownToHTML(data.content || '');\n\n// Insert gallery images at strategic points\nif (data.images?.gallery && data.images.gallery.length > 0) {\n  const sections = processedContent.split('</h2>');\n  const imageInterval = Math.floor(sections.length / (data.images.gallery.length + 1));\n  \n  data.images.gallery.forEach((img, index) => {\n    const position = imageInterval * (index + 1);\n    if (position < sections.length) {\n      const imageHTML = `\n        </h2>\n        <img src=\"${img.url}\" \n             alt=\"${img.alt || 'Content image'}\" \n             class=\"content-image\" \n             loading=\"lazy\">\n        ${img.caption ? `<p class=\"image-caption\">${img.caption}</p>` : ''}\n      `;\n      sections[position] = sections[position] + imageHTML;\n    }\n  });\n  \n  processedContent = sections.join('</h2>');\n}\n\n// Highlight SEO keywords\nif (data.seo?.primary) {\n  const regex = new RegExp(`\\\\b(${data.seo.primary})\\\\b`, 'gi');\n  processedContent = processedContent.replace(regex, '<span class=\"highlight\">$1</span>');\n}\n\n// Add content\nfinalHTML += processedContent;\n\n// Insert AdSense ad if enabled\nif (config.include_ads && config.adsense_client) {\n  const adCode = `\n    <div style=\"margin: 30px 0; text-align: center;\">\n      <ins class=\"adsbygoogle\"\n           style=\"display:block; text-align:center;\"\n           data-ad-layout=\"in-article\"\n           data-ad-format=\"fluid\"\n           data-ad-client=\"${config.adsense_client}\"\n           data-ad-slot=\"${config.adsense_slot || 'auto'}\"></ins>\n      <script>\n        (adsbygoogle = window.adsbygoogle || []).push({});\n      </script>\n    </div>\n  `;\n  \n  // Insert after first major section\n  const firstH2 = finalHTML.indexOf('</h2>');\n  if (firstH2 > -1) {\n    finalHTML = finalHTML.slice(0, firstH2 + 5) + adCode + finalHTML.slice(firstH2 + 5);\n  }\n}\n\n// Add source attribution\nif (data.newsContext?.link) {\n  finalHTML += `\n    <div class=\"source-section\">\n      <h3>Sources and References</h3>\n      <p>This article references news from: \n        <a href=\"${data.newsContext.link}\" target=\"_blank\" rel=\"noopener nofollow\">\n          ${data.newsContext.publisher || 'Original Article'}\n        </a>\n      </p>\n      <p>Stay updated with the latest developments on ${data.topic} and other trending topics in India.</p>\n    </div>\n  `;\n}\n\n// Add internal links section\nif (config.enable_internal_links) {\n  finalHTML += `\n    <div style=\"margin-top: 30px; padding: 20px; background: #e3f2fd; border-radius: 8px;\">\n      <h3>Explore More</h3>\n      <ul>\n        <li><a href=\"/search/label/India\">More India News</a></li>\n        <li><a href=\"/search/label/Trending\">Trending Topics</a></li>\n        <li><a href=\"/search/label/${data.labels[0] || 'Latest'}\">Related Articles</a></li>\n      </ul>\n    </div>\n  `;\n}\n\n// Add Google Analytics if enabled\nif (config.include_analytics) {\n  finalHTML += `\n    <!-- Google Analytics -->\n    <script async src=\"https://www.googletagmanager.com/gtag/js?id=G-DKLKXXSW3G\"></script>\n    <script>\n      window.dataLayer = window.dataLayer || [];\n      function gtag(){dataLayer.push(arguments);}\n      gtag('js', new Date());\n      gtag('config', 'G-DKLKXXSW3G');\n    </script>\n  `;\n}\n\n// Add schema.org structured data\nif (data.contentMetadata?.schema) {\n  finalHTML += `\n    <script type=\"application/ld+json\">\n    ${JSON.stringify(data.contentMetadata.schema, null, 2)}\n    </script>\n  `;\n}\n\n// Close container\nfinalHTML += '</div>';\n\nreturn [{\n  json: {\n    blogId: data.blogId,\n    title: data.postTitle,\n    content: finalHTML,\n    labels: data.labels,\n    isDraft: false,\n    ready: true\n  }\n}];\n\n// Comment: Full HTML formatting with SEO enhancements\n// AdSense injection for monetization\n// Schema.org data for rich snippets\n// Mobile responsive design"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        144,
+        7744
+      ],
+      "id": "6da6a998-82a6-4bd7-b138-a2b7f50d608a",
+      "name": "📝 Content Formatter for Blogger1"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/blogger/v3/blogs/4764093420810608805/posts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"kind\": \"blogger#post\",\n  \"title\": $json.title,\n  \"content\": $json.content,\n  \"labels\": $json.labels\n} }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        336,
+        7744
+      ],
+      "id": "281a47a0-c4bd-42d0-ab8b-84773ec2a7bb",
+      "name": "🚀 Blogger: Publish Post1",
+      "credentials": {
+        "googleOAuth2Api": {
+          "id": "V1OMfRRKX9HindXX",
+          "name": "Google account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract Post ID and prepare for storage\nconst publishResult = $json;\nconst postData = $items('Content Formatter for Blogger')[0]?.json || {};\n\nif (!publishResult.id) {\n  // Publishing failed\n  return [{\n    json: {\n      success: false,\n      error: publishResult.error || 'Publishing failed',\n      title: postData.title\n    }\n  }];\n}\n\n// Success - prepare data for storage\nconst successData = {\n  success: true,\n  postId: publishResult.id,\n  postUrl: publishResult.url || `https://yourblog.blogspot.com/?id=${publishResult.id}`,\n  title: postData.title,\n  labels: postData.labels,\n  published: publishResult.published || new Date().toISOString(),\n  author: publishResult.author?.displayName || 'Admin'\n};\n\nreturn [{ json: successData }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        544,
+        7744
+      ],
+      "id": "9a902123-df97-4c3d-ab15-0969ce5f3be4",
+      "name": "📊 Extract Post ID1"
+    },
+    {
+      "parameters": {
+        "amount": 60
+      },
+      "id": "13d254c5-1bc6-43a5-8d59-6b7874eb4c42",
+      "name": "⏱️ Wait Between Posts1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        736,
+        7744
+      ],
+      "webhookId": "1f8be66e-1a85-470e-b2e3-98ed74c9924f"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.success}}",
+              "value2": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "726e8ac0-252e-4425-b983-21e9c30c3607",
+      "name": "✅ Check Success1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        944,
+        7744
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Store post data and trigger indexing\nconst postData = $json;\nconst tasks = [];\n\n// Ping sitemap for indexing\ntasks.push({\n  type: 'sitemap_ping',\n  url: 'https://www.google.com/ping?sitemap=https://yourblog.blogspot.com/sitemap.xml'\n});\n\n// Store in database (placeholder)\ntasks.push({\n  type: 'store_post',\n  data: {\n    id: postData.postId,\n    url: postData.postUrl,\n    title: postData.title,\n    labels: postData.labels,\n    published: postData.published\n  }\n});\n\n// Analytics event\ntasks.push({\n  type: 'analytics',\n  event: 'post_published',\n  properties: {\n    postId: postData.postId,\n    title: postData.title\n  }\n});\n\nreturn tasks.map(task => ({ json: task }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        7616
+      ],
+      "id": "196d82fb-d011-4796-8d1d-c2c884f1754d",
+      "name": "📌 Post-Publish Actions1"
+    },
+    {
+      "parameters": {},
+      "id": "ab7339cb-2ac1-4533-a405-a74c1174f971",
+      "name": "🔄 Continue Loop1",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1392,
+        8240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Handle errors and retry logic\nconst error = $json.error || 'Unknown error';\nconst title = $json.title || 'Unknown post';\n\nconsole.error(`Publishing failed for: ${title}`);\nconsole.error(`Error: ${error}`);\n\n// Log error for monitoring\nreturn [{\n  json: {\n    errorLogged: true,\n    title: title,\n    error: error,\n    timestamp: new Date().toISOString(),\n    action: 'manual_review_required'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        7824
+      ],
+      "id": "45e91698-2a1d-4132-bf5d-8100d9eef0e4",
+      "name": "⚠️ Error Handler1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize & Score Topics with India Focus\nconst allItems = $input.all();\nconst topics = new Map();\nconst timestamp = new Date();\n\n// Process all sources\nallItems.forEach(item => {\n  const data = item.json;\n  \n  // Extract topics based on source type\n  let extractedTopics = [];\n  \n  // Handle Reddit data\n  if (data.data && data.data.children) {\n    data.data.children.forEach(post => {\n      if (post.data && post.data.title) {\n        extractedTopics.push({\n          title: post.data.title,\n          source: 'reddit',\n          score_base: Math.log10(Math.max(1, post.data.score)) * 5,\n          engagement: post.data.num_comments || 0,\n          url: post.data.url\n        });\n      }\n    });\n  }\n  \n  // Handle RSS feeds\n  if (data.title && !data.data) {\n    extractedTopics.push({\n      title: data.title,\n      source: data.link?.includes('google') ? 'google_trends' : 'news',\n      contentSnippet: data.contentSnippet || '',\n      link: data.link || '',\n      pubDate: data.pubDate || data.isoDate\n    });\n  }\n  \n  // Deduplicate and score topics\n  extractedTopics.forEach(topic => {\n    // Clean and normalize title\n    let cleanTitle = topic.title\n      .replace(/\\s*[-–—]\\s*[^-–—]+$/i, '') // Remove source suffixes\n      .replace(/&[a-z]+;/gi, ' ') // Decode HTML entities\n      .trim();\n    \n    if (cleanTitle.length < 10 || cleanTitle.length > 120) return; // Skip too short/long\n    \n    const key = cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, '').substring(0, 50);\n    \n    if (!topics.has(key)) {\n      topics.set(key, {\n        topic_normalized: cleanTitle,\n        original_title: topic.title,\n        sources: [],\n        score: 0,\n        metadata: {\n          contentSnippet: topic.contentSnippet || '',\n          link: topic.link || topic.url || '',\n          pubDate: topic.pubDate || timestamp.toISOString()\n        }\n      });\n    }\n    \n    const topicObj = topics.get(key);\n    topicObj.sources.push(topic.source);\n    \n    // Base scoring\n    let score = 1;\n    \n    // Source-specific scoring\n    if (topic.source === 'google_trends') score += 10;\n    if (topic.source === 'reddit') score += 5 + (topic.score_base || 0);\n    if (topic.source === 'news') score += 7;\n    \n    // India relevance boost - CRITICAL for Indian audience\n    const indianTerms = [\n      'India', 'Indian', 'Mumbai', 'Delhi', 'Bangalore', 'Bengaluru', 'Chennai', 'Kolkata',\n      'Hyderabad', 'Pune', 'Ahmedabad', 'Jaipur', 'Lucknow', 'Modi', 'BJP', 'Congress',\n      'Bollywood', 'Cricket', 'IPL', 'BCCI', 'Sensex', 'Nifty', 'Rupee', 'RBI', 'GST',\n      'Diwali', 'Holi', 'Festival', 'IIT', 'IIM', 'UPSC', 'JEE', 'NEET'\n    ];\n    \n    indianTerms.forEach(term => {\n      if (cleanTitle.toLowerCase().includes(term.toLowerCase())) {\n        score += 15; // Strong boost for Indian content\n      }\n    });\n    \n    // Multi-source boost\n    const uniqueSources = new Set(topicObj.sources).size;\n    if (uniqueSources > 1) score += uniqueSources * 3;\n    \n    // Recency boost (if timestamp available)\n    if (topic.pubDate) {\n      const hoursAgo = (timestamp - new Date(topic.pubDate)) / 3600000;\n      const recencyScore = Math.max(0, 20 * Math.exp(-hoursAgo / 24));\n      score += recencyScore;\n    }\n    \n    // Engagement boost for Reddit\n    if (topic.engagement) {\n      score += Math.min(10, topic.engagement / 50);\n    }\n    \n    topicObj.score += score;\n  });\n});\n\n// Convert to array and sort\nconst scoredTopics = Array.from(topics.values());\nscoredTopics.sort((a, b) => b.score - a.score);\n\n// Add metadata and return\nconst output = scoredTopics.map((topic, index) => ({\n  json: {\n    ...topic,\n    rank: index + 1,\n    timestamp: timestamp.toISOString(),\n    uniqueId: `${Date.now()}_${index}`,\n    processingPriority: index < 3 ? 'high' : 'backup'\n  }\n}));\n\nreturn output;\n\n// Comment: This scoring system heavily favors Indian content and trending topics\n// Multi-source validation ensures topic relevance\n// Engagement metrics from Reddit provide social proof"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2912,
+        10192
+      ],
+      "id": "78bc382d-c535-4295-af71-d4b0356c8286",
+      "name": "🧮 Normalize & Score Topics2"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pick Top N Topics for Processing\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\nconst allTopics = $input.all();\nconst postCount = config.post_count || 3;\n\n// Sort by score if not already sorted\nallTopics.sort((a, b) => (b.json.score || 0) - (a.json.score || 0));\n\n// Take top N topics\nconst selectedTopics = allTopics.slice(0, postCount);\n\n// Add batch processing metadata\nconst batchId = Date.now().toString(36);\n\nconst output = selectedTopics.map((topic, index) => ({\n  json: {\n    ...topic.json,\n    batchId: batchId,\n    batchPosition: index + 1,\n    totalInBatch: selectedTopics.length,\n    estimatedProcessingTime: 180000 * (index + 1), // 3 minutes per post\n    processingOrder: index\n  }\n}));\n\nreturn output;\n\n// Comment: Selecting top topics based on score ensures best content\n// Batch metadata helps track processing state"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2672,
+        10192
+      ],
+      "id": "c0f294fa-501e-4dfe-8b01-4987d61fec78",
+      "name": "📊 Pick Top Topics2"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "6ae499eb-6bf5-4776-8cc8-bfc31292f673",
+      "name": "🔁 Loop Topics (Split In Batches)2",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -2288,
+        10192
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are an expert Indian content editor specializing in SEO-optimized headlines.\n\nTopic: {{$json.topic_normalized}}\nNews Context: {{$json.newsContext.title}}\n\nGenerate ONE perfect blog post title following these rules:\n- Length: 55-65 characters (strict limit)\n- Style: Sentence case (only first word and proper nouns capitalized)\n- Include the primary keyword naturally\n- Appeal to Indian readers with local context when relevant\n- No clickbait, emojis, or excessive punctuation\n- Clear and informative while being engaging\n\nOutput ONLY the title text, nothing else.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -960,
+        9344
+      ],
+      "id": "2e0a9502-e97c-40d5-8a30-6046ed1e4407",
+      "name": "🤖 AI: Title Generator2"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are an SEO expert specializing in the Indian market.\n\nTopic: {{$json.topic_normalized}}\nNews: {{$json.newsContext.title}}\n\nGenerate comprehensive SEO keywords. Return ONLY valid JSON:\n\n{\n  \"primary\": \"single best keyword phrase\",\n  \"keywords\": [\"15 related keywords focusing on Indian search patterns\"],\n  \"long_tail\": [\"8 long-tail queries Indians would search\"],\n  \"lsi\": [\"5 LSI/semantic keywords\"],\n  \"questions\": [\"5 question-based searches\"]\n}\n\nFocus on:\n- Indian English usage\n- Local search intent\n- High-volume terms\n- Commercial + informational intent mix",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -944,
+        9632
+      ],
+      "id": "3e88dc4b-bb63-4d94-bace-5153cd3ab2d6",
+      "name": "🔍 AI: SEO Keywords2"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Write a compelling meta description for Indian readers.\n\nTopic: {{$json.topic_normalized}}\nContext: {{$json.newsContext.contentSnippet}}\n\nRequirements:\n- Length: 150-160 characters exactly\n- Include primary keyword naturally\n- Appeal to Indian audience\n- Create urgency or value proposition\n- No quotes, emojis, or brand names\n\nOutput ONLY the meta description text.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -944,
+        9776
+      ],
+      "id": "5fed292d-edb0-4c69-abe5-0dda5fa40740",
+      "name": "📝 AI: Meta Description2"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a world-class content writer creating engaging blog posts for Indian readers.\n\nTopic: {{$json.topic_normalized}}\nNews Context: {{$json.newsContext.contentSnippet}}\nPublisher: {{$json.newsContext.publisher}}\n\nCreate a comprehensive 2000+ word blog post with this EXACT structure:\n\n# {{$json.topic_normalized}}\n\n## Introduction (150-200 words)\n- Start with a compelling hook or statistic\n- Introduce the topic's relevance to Indian readers\n- Preview what the article will cover\n- Include a personal touch or relatable scenario\n\n## Main Section 1: Current Situation (400-500 words)\n- Explain the latest developments\n- Include Indian context and examples\n- Use data and statistics where relevant\n- Break into 2-3 paragraphs for readability\n\n## Main Section 2: Impact and Analysis (400-500 words)\n- Analyze implications for India/Indians\n- Compare with global trends\n- Include expert opinions (attributed)\n- Provide unique insights\n\n## Main Section 3: Practical Applications (400-500 words)\n- How this affects daily life\n- Actionable advice for readers\n- Indian-specific tips and strategies\n- Real-world examples\n\n## Main Section 4: Future Outlook (300-400 words)\n- Predictions and trends\n- Opportunities for Indians\n- Challenges to consider\n- Expert forecasts\n\n## Key Takeaways\n- 7-10 bullet points summarizing main points\n- Focus on actionable insights\n- Include important numbers/statistics\n\n## Step-by-Step Guide (if applicable)\n1. First step with explanation\n2. Second step with details\n3. Continue for 5-7 total steps\n4. Include tips for each step\n5. Mention common mistakes to avoid\n\n## Comparison Table (if relevant)\nCreate a comparison between 2-3 options/aspects\n\n## Frequently Asked Questions\n\n### Question 1?\nDetailed answer (100-150 words) with Indian context.\n\n### Question 2?\nComprehensive answer addressing common concerns.\n\n### Question 3?\nPractical answer with examples.\n\n### Question 4?\nTechnical or detailed explanation.\n\n### Question 5?\nForward-looking answer about future implications.\n\n## Conclusion (150-200 words)\n- Summarize key points\n- Reinforce main message\n- Call to action for readers\n- Future considerations\n- End with thought-provoking statement\n\n## Additional Guidelines:\n- Use Indian English (colour not color, programme not program)\n- Include Indian examples (cities, companies, personalities)\n- Reference Indian culture, festivals, or customs where relevant\n- Mention prices in INR (₹) if applicable\n- Use conversational but professional tone\n- Include transitional phrases between sections\n- Add personal touches like \"In my experience\" or \"I've noticed\"\n- Use storytelling elements\n- Avoid AI-sounding phrases\n- Be factual and neutral, not promotional\n- Include current year (2024/2025) references\n\nOutput in clean Markdown format. Make it engaging, informative, and valuable for Indian readers.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -944,
+        9936
+      ],
+      "id": "c36ed953-c14b-40b6-a9d3-b696b8497584",
+      "name": "📄 AI: Full Content2"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1184,
+        9408
+      ],
+      "id": "a8f6024e-7ed2-4619-82d5-b20c2b8d2c5e",
+      "name": "🤖 Gemini Model (Title)2",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1184,
+        9568
+      ],
+      "id": "210c8dae-b1a9-4f1a-9177-010712cb7680",
+      "name": "🤖 Gemini Model (SEO)2",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1184,
+        9760
+      ],
+      "id": "6c33c59e-b5a3-496e-a369-441398780d3e",
+      "name": "🤖 Gemini Model (Meta)2",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -1184,
+        9936
+      ],
+      "id": "d49fef16-54a6-4554-9a6c-6b1e8a482e48",
+      "name": "🤖 Gemini Model (Content)2",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI Title Output\nconst titleText = $json.text || '';\nconst topic = $items('🔁 Loop Topics (Split In Batches)2')[0]?.json || {};\n\n// Clean and validate title\nlet finalTitle = titleText.trim();\n\n// Remove any quotes if AI added them\nfinalTitle = finalTitle.replace(/^[\"']|[\"']$/g, '');\n\n// Ensure proper length\nif (finalTitle.length < 30 || finalTitle.length > 70) {\n  // Fallback to topic if title is invalid\n  finalTitle = topic.topic_normalized || 'Latest Updates and Insights for Indian Readers';\n}\n\n// Ensure sentence case\nfinalTitle = finalTitle.charAt(0).toUpperCase() + finalTitle.slice(1);\n\nreturn [{\n  json: {\n    ...topic,\n    title: finalTitle,\n    titleGenerated: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -592,
+        9328
+      ],
+      "id": "0c443755-2820-4bf1-84fa-f917dc0d8f7e",
+      "name": "📋 Parse AI Title2"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse SEO Keywords JSON\nconst seoText = $json.text || '{}';\nconst topic = $items('📋 Parse AI Title2')[0]?.json || {};\n\n// Enhanced JSON parsing with better error handling\nfunction parseJSON(text) {\n  try {\n    // First attempt: direct parse\n    return JSON.parse(text);\n  } catch {\n    try {\n      // Second attempt: extract JSON from text\n      const match = text.match(/{[\\s\\S]*}/);\n      if (match) {\n        return JSON.parse(match[0]);\n      }\n    } catch {\n      // Third attempt: fix common issues\n      let fixed = text\n        .replace(/[\\u201C\\u201D]/g, '\"') // Replace smart quotes\n        .replace(/[\\u2018\\u2019]/g, \"'\") // Replace smart apostrophes\n        .replace(/'/g, '\"') // Replace single quotes\n        .replace(/([a-zA-Z_][a-zA-Z0-9_]*)\\s*:/g, '\"$1\":') // Add quotes to keys\n        .replace(/,\\s*([}\\]])/g, '$1') // Remove trailing commas\n        .replace(/\\n/g, '') // Remove newlines\n        .trim();\n      \n      try {\n        return JSON.parse(fixed);\n      } catch {\n        // Fallback: return null\n        return null;\n      }\n    }\n  }\n}\n\nlet seoData = parseJSON(seoText);\n\n// Enhanced defaults with better keyword generation\nif (!seoData || !seoData.primary) {\n  const topicNormalized = topic.topic_normalized || 'trending topic';\n  \n  // Generate more specific keywords based on topic\n  const baseKeywords = [\n    topicNormalized,\n    `${topicNormalized} India`,\n    `${topicNormalized} news`,\n    `${topicNormalized} latest`,\n    `${topicNormalized} updates`,\n    `${topicNormalized} 2024`,\n    `${topicNormalized} 2025`,\n    'India', 'latest', 'updates', 'news', \n    'insights', 'analysis', 'trends', 'breaking'\n  ];\n  \n  seoData = {\n    primary: `${topicNormalized} India`,\n    keywords: baseKeywords.filter(Boolean).slice(0, 15),\n    long_tail: [\n      `${topicNormalized} in India today`,\n      `latest ${topicNormalized} news India`,\n      `${topicNormalized} updates 2024 India`,\n      `how ${topicNormalized} affects Indians`,\n      `${topicNormalized} explained in hindi`,\n      `${topicNormalized} impact on India`,\n      `${topicNormalized} Indian perspective`,\n      `what is ${topicNormalized} in India`\n    ].filter(Boolean).slice(0, 8),\n    lsi: [\n      'related', 'similar', 'context', 'background', \n      'details', 'information', 'guide', 'overview'\n    ],\n    questions: [\n      `What is ${topicNormalized}?`,\n      `How does ${topicNormalized} work in India?`,\n      `Why is ${topicNormalized} important for Indians?`,\n      `When will ${topicNormalized} affect India?`,\n      `Who is involved in ${topicNormalized} in India?`\n    ].slice(0, 5)\n  };\n}\n\n// Clean up any undefined or empty values\nif (seoData.keywords) {\n  seoData.keywords = seoData.keywords.filter(k => k && k.length > 2);\n}\nif (seoData.long_tail) {\n  seoData.long_tail = seoData.long_tail.filter(k => k && k.length > 5);\n}\n\nreturn [{\n  json: {\n    ...topic,\n    seo: seoData,\n    seoGenerated: true\n  }\n}];\n\n// Comment: Enhanced parsing with better error handling and keyword generation\n// Smart quotes handling added for better compatibility\n// India-focused keywords for better local SEO"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -560,
+        9616
+      ],
+      "id": "79b65da0-2482-4acf-b270-f5b0c1e5da56",
+      "name": "🔍 Parse SEO Keywords2"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Meta Description\nconst metaText = $json.text || '';\nconst topic = $items('🔍 Parse SEO Keywords2')[0]?.json || {};\n// Clean and validate meta description\nlet metaDescription = metaText.trim();\n\n// Remove quotes if present\nmetaDescription = metaDescription.replace(/^[\"']|[\"']$/g, '');\n\n// Validate length and provide fallback\nif (metaDescription.length < 120 || metaDescription.length > 170) {\n  const primary = topic.seo?.primary || topic.topic_normalized || 'India';\n  metaDescription = `Discover the latest updates on ${primary}. Comprehensive analysis, expert insights, and practical information for Indian readers. Updated ${new Date().toLocaleDateString('en-IN')}.`;\n  \n  // Trim to proper length\n  if (metaDescription.length > 160) {\n    metaDescription = metaDescription.substring(0, 157) + '...';\n  }\n}\n\nreturn [{\n  json: {\n    ...topic,\n    metaDescription: metaDescription,\n    metaGenerated: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -560,
+        9760
+      ],
+      "id": "b31d43d7-8830-4b37-940f-e61e12e0aa6e",
+      "name": "📝 Parse Meta Description2"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Full Content and Enrich\nconst contentText = $json.text || '';\nconst topic = $items('📝 Parse Meta Description2')[0]?.json || {};\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Clean content\nlet content = contentText.trim();\n\n// Ensure minimum word count\nconst wordCount = content.split(/\\s+/).filter(Boolean).length;\nconst minWordCount = config.min_word_count || 2000; // Default to 2000 if not set\n\nif (wordCount < minWordCount) {\n  // Add additional sections to meet word count\n  const additionalContent = `\n\n## Expert Insights\n\nIndustry experts across India are closely watching these developments. The implications extend beyond immediate impacts, potentially reshaping how Indians approach ${topic.topic_normalized}. Market analysts predict significant changes in consumer behavior and business strategies.\n\nThe Indian market, with its unique characteristics and rapid digital adoption, presents both opportunities and challenges. Stakeholders across various sectors are adapting their strategies to leverage emerging trends while mitigating risks.\n\n## Regional Impact Across India\n\nDifferent regions of India are experiencing varying impacts:\n\n- **North India**: Delhi NCR and surrounding areas are seeing rapid adoption and implementation.\n- **South India**: Tech hubs like Bangalore and Hyderabad are leading innovation in this space.\n- **West India**: Mumbai's financial sector is closely monitoring developments for investment opportunities.\n- **East India**: Kolkata and emerging cities are gradually embracing these changes.\n\nEach region brings its unique perspective and approach, contributing to India's diverse response to ${topic.topic_normalized}.\n\n## Historical Context\n\nUnderstanding the historical context helps appreciate current developments. India's journey in this domain has been marked by several milestones:\n\n1. Initial introduction and early adoption phases\n2. Government policy interventions and regulatory frameworks\n3. Private sector innovation and investment\n4. Current state and future trajectory\n\nThis evolution reflects India's growing importance in the global landscape.\n\n## Economic Implications\n\nThe economic impact of ${topic.topic_normalized} on India cannot be overstated. Key areas affected include:\n\n- **GDP Growth**: Potential contribution to national economic growth\n- **Employment**: Job creation and skill development opportunities\n- **Investment**: Both domestic and foreign investment trends\n- **Innovation**: Spurring technological advancement and startup ecosystem\n\n## Social and Cultural Dimensions\n\nBeyond economics, the social and cultural implications are profound. Indian society's response reflects:\n\n- Traditional values meeting modern challenges\n- Generational differences in adoption and acceptance\n- Urban-rural divide and efforts to bridge gaps\n- Cultural adaptation and localization of global trends\n`;\n  \n  content += additionalContent;\n}\n\n// Add internal link placeholder\nif (config.enable_internal_links) {\n  const internalLinkSection = `\n\n**Related Reading**: Check out our previous analysis on similar topics for deeper insights into India's evolving landscape.`;\n  \n  // Insert after introduction (find first ## and insert before second ##)\n  const sections = content.split(/^##\\s/m);\n  if (sections.length > 2) {\n    sections[1] += internalLinkSection;\n    content = sections.join('## ');\n  }\n}\n\n// Generate slug\nconst slug = (topic.title || topic.topic_normalized || 'post')\n  .toLowerCase()\n  .replace(/[^a-z0-9]+/g, '-')\n  .replace(/^-|-$/g, '')\n  .substring(0, 60);\n\n// Calculate reading time\nconst finalWordCount = content.split(/\\s+/).filter(Boolean).length;\nconst readingTime = Math.ceil(finalWordCount / 200); // 200 words per minute\n\n// Create schema.org structured data\nconst schema = {\n  \"@context\": \"https://schema.org\",\n  \"@type\": \"BlogPosting\",\n  \"@id\": `https://yourblog.com/${slug}`,\n  \"headline\": topic.title || topic.topic_normalized || 'Blog Post',\n  \"description\": topic.metaDescription || 'Read our latest insights and analysis',\n  \"datePublished\": new Date().toISOString(),\n  \"dateModified\": new Date().toISOString(),\n  \"author\": {\n    \"@type\": \"Person\",\n    \"name\": \"Content Team\",\n    \"url\": \"https://yourblog.com/about\"\n  },\n  \"publisher\": {\n    \"@type\": \"Organization\",\n    \"name\": \"Your Blog\",\n    \"logo\": {\n      \"@type\": \"ImageObject\",\n      \"url\": \"https://yourblog.com/logo.png\"\n    }\n  },\n  \"keywords\": topic.seo?.keywords?.join(', ') || '',\n  \"articleSection\": \"Trending\",\n  \"inLanguage\": \"en-IN\",\n  \"wordCount\": finalWordCount\n};\n\nreturn [{\n  json: {\n    ...topic,\n    content: content,\n    contentMetadata: {\n      wordCount: finalWordCount,\n      readingTime: readingTime,\n      slug: slug,\n      schema: schema\n    },\n    contentGenerated: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -560,
+        9920
+      ],
+      "id": "b37dd7a8-ccd2-429b-80dd-cfbda99ac8b0",
+      "name": "📄 Parse Full Content2"
+    },
+    {
+      "parameters": {
+        "url": "=https://www.reddit.com/search.json?q={{ $json.topic_normalized }}&sort=hot&t=day&limit=25",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "cffe7b07-2887-4833-9d4e-7aab3453c937",
+      "name": "🖼️ Reddit Image Search2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1808,
+        10528
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "=https://www.googleapis.com/customsearch/v1?searchType=image&q={{ $json.topic_normalized }}&cx=5703af34f95a84f46&key=AIzaSyAL4lLkmKB0ZxI_9HxdjIPLr_TCaDyU2KU&num=10&safe=active&imgSize=large&imgType=photo&rights=cc_publicdomain|cc_attribute|cc_sharealike|cc_noncommercial|cc_nonderived",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "c16414f5-c502-4d2b-ae46-426ed85ac40f",
+      "name": "🔍 Google CSE Image Search2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1808,
+        10672
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract Reddit Images with better error handling\nconst redditData = $json;\nconst images = [];\n\n// Check if we have valid Reddit data\nif (!redditData || !redditData.data || !redditData.data.children) {\n  console.log('No Reddit data found:', redditData);\n  return [{ json: { error: 'No Reddit data returned', source: 'reddit' } }];\n}\n\nif (redditData.data.children.length === 0) {\n  console.log('Reddit returned empty results');\n  return [{ json: { error: 'No Reddit posts found', source: 'reddit' } }];\n}\n\n// Process Reddit posts\nredditData.data.children.forEach(child => {\n  const post = child.data;\n  \n  // Direct image posts\n  if (post.post_hint === 'image' && post.url) {\n    images.push({\n      json: {\n        url: post.url,\n        title: post.title,\n        source: 'reddit',\n        width: post.preview?.images?.[0]?.source?.width,\n        height: post.preview?.images?.[0]?.source?.height,\n        score: post.score || 0\n      }\n    });\n  }\n  \n  // Gallery images\n  if (post.is_gallery && post.media_metadata) {\n    Object.values(post.media_metadata).forEach(media => {\n      if (media.s && media.s.u) {\n        images.push({\n          json: {\n            url: media.s.u.replace(/&amp;/g, '&'),\n            title: post.title,\n            source: 'reddit_gallery',\n            width: media.s.x,\n            height: media.s.y\n          }\n        });\n      }\n    });\n  }\n  \n  // Preview images\n  if (post.preview && post.preview.images) {\n    post.preview.images.forEach(img => {\n      if (img.source && img.source.url) {\n        images.push({\n          json: {\n            url: img.source.url.replace(/&amp;/g, '&'),\n            title: post.title,\n            source: 'reddit_preview',\n            width: img.source.width,\n            height: img.source.height\n          }\n        });\n      }\n    });\n  }\n});\n\nif (images.length === 0) {\n  return [{ json: { error: 'No images found in Reddit posts', source: 'reddit' } }];\n}\n\nreturn images;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1616,
+        10528
+      ],
+      "id": "62cb5532-53d6-487b-ba69-88718a187f72",
+      "name": "📦 Extract Reddit Images2"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract Google CSE Images\nconst cseData = $json;\nconst images = [];\n\nif (cseData && cseData.items) {\n  cseData.items.forEach(item => {\n    if (item.link) {\n      images.push({\n        json: {\n          url: item.link,\n          title: item.title || '',\n          source: 'google_cse',\n          contextLink: item.image?.contextLink,\n          width: item.image?.width,\n          height: item.image?.height,\n          mime: item.mime,\n          fileFormat: item.fileFormat\n        }\n      });\n    }\n  });\n}\n\nreturn images.length > 0 ? images : [{ json: { error: 'No CSE images found' } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1616,
+        10672
+      ],
+      "id": "77487ed9-e1c0-445b-a8f7-b3159fdc4626",
+      "name": "📦 Extract CSE Images2"
+    },
+    {
+      "parameters": {},
+      "id": "a5805e23-42c1-45ab-801e-32f6aa7c3d50",
+      "name": "🔀 Merge Image Sources2",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        -1408,
+        10608
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filter & Deduplicate Images\nconst allImages = $input.all();\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Enhanced allowed formats and blocked domains\nconst allowedFormats = /\\.(jpg|jpeg|png|webp|gif|svg|bmp)(\\?.*)?$/i;\nconst blockedDomains = [\n  'pinterest.com', 'pinimg.com',\n  'shutterstock.com', 'gettyimages.com', 'istockphoto.com',\n  'dreamstime.com', 'alamy.com', 'adobe.com',\n  '123rf.com', 'depositphotos.com', 'freepik.com'\n];\n\n// Configurable dimensions with fallback\nconst minWidth = config.min_image_width || 400; // Lowered minimum\nconst minHeight = config.min_image_height || 300; // Lowered minimum\nconst maxImages = config.max_images || 20;\n\n// Process and filter images\nconst processedImages = [];\nconst seenUrls = new Set();\n\nallImages.forEach(item => {\n  const img = item.json;\n  \n  // Skip error items\n  if (!img.url || img.error) return;\n  \n  // Clean URL\n  let imageUrl = String(img.url);\n  \n  // Normalize URL\n  let normalizedUrl = imageUrl.toLowerCase();\n  try {\n    const urlObj = new URL(imageUrl);\n    normalizedUrl = urlObj.hostname + urlObj.pathname;\n  } catch (e) {\n    normalizedUrl = imageUrl.toLowerCase();\n  }\n  \n  // Check if already seen\n  if (seenUrls.has(normalizedUrl)) return;\n  \n  // Check format - be lenient\n  if (!allowedFormats.test(imageUrl) && \n      !imageUrl.includes('wikimedia.org') && \n      !imageUrl.includes('upload.wikimedia.org')) {\n    return;\n  }\n  \n  // Check blocked domains\n  const isBlocked = blockedDomains.some(domain => \n    normalizedUrl.includes(domain.toLowerCase())\n  );\n  if (isBlocked) return;\n  \n  // Parse dimensions with defaults for undefined\n  const width = parseInt(img.width) || 1200;\n  const height = parseInt(img.height) || 630;\n  \n  // Only skip if dimensions are explicitly too small\n  if (img.width !== undefined && img.width !== \"[undefined]\" && width < minWidth) return;\n  if (img.height !== undefined && img.height !== \"[undefined]\" && height < minHeight) return;\n  \n  // Skip obvious square icons\n  const aspectRatio = width / height;\n  if (aspectRatio > 0.95 && aspectRatio < 1.05 && width < 500) {\n    return;\n  }\n  \n  // Add to processed list\n  seenUrls.add(normalizedUrl);\n  processedImages.push({\n    url: imageUrl,\n    title: img.title || '',\n    source: img.source || 'unknown',\n    width: width,\n    height: height,\n    mime: img.mime || 'image/jpeg',\n    contextLink: img.contextLink || '',\n    aspectRatio: aspectRatio.toFixed(2)\n  });\n  \n  if (processedImages.length >= maxImages) {\n    return;\n  }\n});\n\n// Sort by quality\nprocessedImages.sort((a, b) => {\n  const scoreA = (a.width * a.height) * (a.source === 'google_cse' ? 1.5 : 1);\n  const scoreB = (b.width * b.height) * (b.source === 'google_cse' ? 1.5 : 1);\n  return scoreB - scoreA;\n});\n\nreturn processedImages.slice(0, maxImages).map(img => ({ json: img }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1216,
+        10608
+      ],
+      "id": "6c2e44a9-c006-4724-89de-7dcfdbc72d1a",
+      "name": "🔍 Filter & Dedupe Images2",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Select Hero & Gallery Images\nconst filteredImages = $input.all();\nconst topic = $items('📊 Pick Top Topics2')[0]?.json || {}; // Changed reference\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Score images for selection\nfunction scoreImage(img) {\n  let score = 0;\n  \n  const width = img.json.width || 1200;\n  const height = img.json.height || 630;\n  const pixels = width * height;\n  \n  if (pixels > 2000000) score += 30;\n  else if (pixels > 1000000) score += 20;\n  else if (pixels > 500000) score += 10;\n  \n  const aspectRatio = width / height;\n  if (aspectRatio >= 1.3 && aspectRatio <= 1.8) score += 15;\n  \n  if (img.json.source === 'google_cse') score += 25;\n  else if (img.json.source === 'reddit') score += 10;\n  \n  const url = img.json.url || '';\n  if (url.includes('.jpg') || url.includes('.jpeg')) score += 5;\n  \n  return score;\n}\n\n// Sort by score\nconst scoredImages = filteredImages.map(img => ({\n  ...img.json,\n  score: scoreImage(img)\n}));\n\nscoredImages.sort((a, b) => b.score - a.score);\n\n// Select images\nconst imageCount = config.image_count || 6;\nconst hero = scoredImages[0] || null;\nconst gallery = scoredImages.slice(1, imageCount);\n\n// Fallback if no images found\nif (!hero) {\n  const fallbackHero = {\n    url: `https://via.placeholder.com/1200x630/6366f1/ffffff?text=${encodeURIComponent(topic.topic_normalized || 'Blog Post')}`,\n    title: 'Placeholder Image',\n    source: 'placeholder',\n    width: 1200,\n    height: 630\n  };\n  \n  return [{\n    json: {\n      hero: fallbackHero,\n      gallery: [],\n      imageCount: 1,\n      hasImages: false\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    hero: hero,\n    gallery: gallery,\n    imageCount: gallery.length + 1,\n    hasImages: true\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1024,
+        10608
+      ],
+      "id": "2c5aae8e-894c-41e0-be50-22e44eb81c17",
+      "name": "🎨 Select Hero & Gallery2"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Generate alt text and captions for blog images about: {{ $json.topic_normalized || \"trending topic\" }}\n\nImages to describe:\n1. Hero image (main featured image)\n{{ $json.gallery && $json.gallery.length > 0 ? $json.gallery.map((item, index) => `${index + 2}. Content image ${index + 1}`).join('\\n') : '' }}\n\nFor each image, provide:\n- Alt text: 5-14 words describing the image for accessibility\n- Caption: Under 70 characters, adds context for Indian readers\n\nOutput as JSON:\n{\n  \"items\": [\n    {\"type\": \"hero\", \"alt\": \"...\", \"caption\": \"...\"},\n    {\"type\": \"content\", \"alt\": \"...\", \"caption\": \"...\"}\n  ]\n}\n\nFocus on Indian context and make descriptions relevant to the topic.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -784,
+        10608
+      ],
+      "id": "99356a8e-857f-4236-af5f-8ec9e1b422ea",
+      "name": "🏷️ AI: ALT Text & Captions2"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -928,
+        10880
+      ],
+      "id": "25b3b762-cd25-44b2-a9ed-714bb9fa113e",
+      "name": "🤖 Gemini Model (ALT)2",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse ALT Text JSON\nconst altText = $json.text || '{}';\nconst images = $items('🎨 Select Hero & Gallery2')[0]?.json || {};\n\n// Parse JSON\nfunction parseJSON(text) {\n  try {\n    return JSON.parse(text);\n  } catch {\n    const match = text.match(/{[\\s\\S]*}/);\n    if (match) {\n      try {\n        return JSON.parse(match[0]);\n      } catch {}\n    }\n    return null;\n  }\n}\n\nconst altData = parseJSON(altText);\n\n// Map alt text to images\nlet finalImages = { ...images };\n\nif (altData && altData.items) {\n  // Apply alt text to hero\n  if (finalImages.hero && altData.items[0]) {\n    finalImages.hero.alt = altData.items[0].alt || 'Featured image';\n    finalImages.hero.caption = altData.items[0].caption || '';\n  }\n  \n  // Apply alt text to gallery\n  if (finalImages.gallery) {\n    finalImages.gallery = finalImages.gallery.map((img, index) => {\n      const altItem = altData.items[index + 1] || {};\n      return {\n        ...img,\n        alt: altItem.alt || `Image ${index + 1}`,\n        caption: altItem.caption || ''\n      };\n    });\n  }\n} else {\n  // Fallback alt text - using Pick Top Topics as source\n  const topic = $items('📊 Pick Top Topics2')[0]?.json?.topic_normalized || 'content';\n  \n  if (finalImages.hero) {\n    finalImages.hero.alt = `Featured image for ${topic}`;\n    finalImages.hero.caption = `Visual representation of ${topic}`;\n  }\n  \n  if (finalImages.gallery) {\n    finalImages.gallery = finalImages.gallery.map((img, index) => ({\n      ...img,\n      alt: `${topic} related image ${index + 1}`,\n      caption: `Additional context for ${topic}`\n    }));\n  }\n}\n\nreturn [{ json: finalImages }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -432,
+        10608
+      ],
+      "id": "a6890907-ceb0-4954-9e8b-38eb62df16f4",
+      "name": "🏷️ Parse ALT Text2"
+    },
+    {
+      "parameters": {
+        "numberInputs": 6
+      },
+      "id": "1fdc3a4e-b7d0-4df0-a988-a072f3e6e98e",
+      "name": "🔀 Merge All Outputs2",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.1,
+      "position": [
+        -176,
+        9712
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Final Record with All Data\nconst mergedData = $input.all();\nconst config = $items('⚙️ Config (Set Variables)')[0]?.json || {};\n\n// Extract data from different branches\nlet finalData = {};\n\nmergedData.forEach(item => {\n  Object.assign(finalData, item.json);\n});\n\n// Ensure we have all required fields\nconst postTitle = finalData.title || finalData.topic_normalized || 'Latest Updates';\nconst slug = postTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').substring(0, 60);\n\n// Compile labels for Blogger\nconst labels = [];\n\n// Add primary keyword\nif (finalData.seo?.primary) {\n  labels.push(finalData.seo.primary);\n}\n\n// Add top keywords\nif (finalData.seo?.keywords) {\n  labels.push(...finalData.seo.keywords.slice(0, 5));\n}\n\n// Add topic words\nconst topicWords = (finalData.topic_normalized || '')\n  .split(' ')\n  .filter(w => w.length > 4)\n  .slice(0, 3);\nlabels.push(...topicWords);\n\n// Add fixed labels\nlabels.push('India', 'Trending', new Date().getFullYear().toString());\n\n// Remove duplicates and limit\nconst uniqueLabels = [...new Set(labels)].slice(0, 20);\n\n// Build final record\nconst finalRecord = {\n  // Basic info\n  postTitle: postTitle,\n  slug: slug,\n  \n  // Topic and context\n  topic: finalData.topic_normalized,\n  newsContext: finalData.newsContext || {},\n  \n  // SEO\n  seo: finalData.seo || {},\n  metaDescription: finalData.metaDescription || '',\n  \n  // Content\n  content: finalData.content || '',\n  contentMetadata: finalData.contentMetadata || {},\n  \n  // Images\n  images: {\n    hero: finalData.hero || null,\n    gallery: finalData.gallery || []\n  },\n  \n  // Blogger specific\n  labels: uniqueLabels,\n  blogId: config.blogger_blog_id,\n  \n  // Config\n  config: config,\n  \n  // Tracking\n  uniqueId: finalData.uniqueId || Date.now().toString(),\n  batchId: finalData.batchId,\n  processingOrder: finalData.processingOrder || 0,\n  timestamp: new Date().toISOString()\n};\n\nreturn [{ json: finalRecord }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        9760
+      ],
+      "id": "ffeab044-5aad-454a-a32b-51d82537d942",
+      "name": "🏗️ Build Final Record2"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format Content for Blogger with Enhanced HTML\nconst data = $json;\nconst config = data.config || {};\n\n// Convert Markdown to HTML\nfunction markdownToHTML(markdown) {\n  let html = markdown;\n  \n  // Headers\n  html = html.replace(/^### (.*?)$/gm, '<h3>$1</h3>');\n  html = html.replace(/^## (.*?)$/gm, '<h2>$1</h2>');\n  html = html.replace(/^# (.*?)$/gm, '<h1>$1</h1>');\n  \n  // Bold and italic\n  html = html.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');\n  html = html.replace(/\\*([^*]+)\\*/g, '<em>$1</em>');\n  \n  // Links\n  html = html.replace(/\\[([^\\]]+)\\]\\(([^)]+)\\)/g, '<a href=\"$2\" target=\"_blank\" rel=\"noopener\">$1</a>');\n  \n  // Lists\n  html = html.replace(/^\\* (.+)$/gm, '<li>$1</li>');\n  html = html.replace(/(<li>.*<\\/li>)/s, '<ul>$1</ul>');\n  html = html.replace(/^\\d+\\. (.+)$/gm, '<li>$1</li>');\n  html = html.replace(/(<li>.*<\\/li>)/s, '<ol>$1</ol>');\n  \n  // Paragraphs\n  html = html.replace(/\\n\\n/g, '</p><p>');\n  html = '<p>' + html + '</p>';\n  \n  // Clean up\n  html = html.replace(/<p><\\/p>/g, '');\n  html = html.replace(/<p>(<h[1-3]>)/g, '$1');\n  html = html.replace(/(<\\/h[1-3]>)<\\/p>/g, '$1');\n  \n  return html;\n}\n\n// Start building HTML content\nlet finalHTML = '';\n\n// Add custom styles\nfinalHTML += `\n<style>\n  .blog-container { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.8; color: #333; }\n  .hero-image { width: 100%; max-width: 800px; height: auto; margin: 20px auto; display: block; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }\n  .content-image { width: 100%; max-width: 600px; height: auto; margin: 20px auto; display: block; border-radius: 6px; }\n  .image-caption { text-align: center; font-size: 0.9em; color: #666; font-style: italic; margin-top: 5px; }\n  h1 { color: #1a1a1a; font-size: 2em; margin-bottom: 20px; }\n  h2 { color: #2c3e50; font-size: 1.5em; margin: 30px 0 15px; padding-bottom: 10px; border-bottom: 2px solid #e0e0e0; }\n  h3 { color: #34495e; font-size: 1.2em; margin: 20px 0 10px; }\n  blockquote { border-left: 4px solid #3498db; padding-left: 20px; margin: 20px 0; color: #555; font-style: italic; }\n  .highlight { background-color: #fff3cd; padding: 2px 4px; border-radius: 3px; }\n  .faq-section { background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 30px 0; }\n  .faq-question { font-weight: bold; color: #2c3e50; margin-bottom: 10px; }\n  .source-section { margin-top: 40px; padding: 20px; background: #f0f0f0; border-radius: 8px; }\n  table { width: 100%; border-collapse: collapse; margin: 20px 0; }\n  th, td { padding: 12px; border: 1px solid #ddd; text-align: left; }\n  th { background: #3498db; color: white; }\n  @media (max-width: 768px) {\n    h1 { font-size: 1.5em; }\n    h2 { font-size: 1.2em; }\n    .hero-image, .content-image { border-radius: 0; }\n  }\n</style>\n`;\n\n// Start container\nfinalHTML += '<div class=\"blog-container\">';\n\n// Add hero image\nif (data.images?.hero) {\n  finalHTML += `\n    <img src=\"${data.images.hero.url}\" \n         alt=\"${data.images.hero.alt || data.postTitle}\" \n         class=\"hero-image\" \n         loading=\"eager\">\n    ${data.images.hero.caption ? `<p class=\"image-caption\">${data.images.hero.caption}</p>` : ''}\n  `;\n}\n\n// Convert and enhance content\nlet processedContent = markdownToHTML(data.content || '');\n\n// Insert gallery images at strategic points\nif (data.images?.gallery && data.images.gallery.length > 0) {\n  const sections = processedContent.split('</h2>');\n  const imageInterval = Math.floor(sections.length / (data.images.gallery.length + 1));\n  \n  data.images.gallery.forEach((img, index) => {\n    const position = imageInterval * (index + 1);\n    if (position < sections.length) {\n      const imageHTML = `\n        </h2>\n        <img src=\"${img.url}\" \n             alt=\"${img.alt || 'Content image'}\" \n             class=\"content-image\" \n             loading=\"lazy\">\n        ${img.caption ? `<p class=\"image-caption\">${img.caption}</p>` : ''}\n      `;\n      sections[position] = sections[position] + imageHTML;\n    }\n  });\n  \n  processedContent = sections.join('</h2>');\n}\n\n// Highlight SEO keywords\nif (data.seo?.primary) {\n  const regex = new RegExp(`\\\\b(${data.seo.primary})\\\\b`, 'gi');\n  processedContent = processedContent.replace(regex, '<span class=\"highlight\">$1</span>');\n}\n\n// Add content\nfinalHTML += processedContent;\n\n// Insert AdSense ad if enabled\nif (config.include_ads && config.adsense_client) {\n  const adCode = `\n    <div style=\"margin: 30px 0; text-align: center;\">\n      <ins class=\"adsbygoogle\"\n           style=\"display:block; text-align:center;\"\n           data-ad-layout=\"in-article\"\n           data-ad-format=\"fluid\"\n           data-ad-client=\"${config.adsense_client}\"\n           data-ad-slot=\"${config.adsense_slot || 'auto'}\"></ins>\n      <script>\n        (adsbygoogle = window.adsbygoogle || []).push({});\n      </script>\n    </div>\n  `;\n  \n  // Insert after first major section\n  const firstH2 = finalHTML.indexOf('</h2>');\n  if (firstH2 > -1) {\n    finalHTML = finalHTML.slice(0, firstH2 + 5) + adCode + finalHTML.slice(firstH2 + 5);\n  }\n}\n\n// Add source attribution\nif (data.newsContext?.link) {\n  finalHTML += `\n    <div class=\"source-section\">\n      <h3>Sources and References</h3>\n      <p>This article references news from: \n        <a href=\"${data.newsContext.link}\" target=\"_blank\" rel=\"noopener nofollow\">\n          ${data.newsContext.publisher || 'Original Article'}\n        </a>\n      </p>\n      <p>Stay updated with the latest developments on ${data.topic} and other trending topics in India.</p>\n    </div>\n  `;\n}\n\n// Add internal links section\nif (config.enable_internal_links) {\n  finalHTML += `\n    <div style=\"margin-top: 30px; padding: 20px; background: #e3f2fd; border-radius: 8px;\">\n      <h3>Explore More</h3>\n      <ul>\n        <li><a href=\"/search/label/India\">More India News</a></li>\n        <li><a href=\"/search/label/Trending\">Trending Topics</a></li>\n        <li><a href=\"/search/label/${data.labels[0] || 'Latest'}\">Related Articles</a></li>\n      </ul>\n    </div>\n  `;\n}\n\n// Add Google Analytics if enabled\nif (config.include_analytics) {\n  finalHTML += `\n    <!-- Google Analytics -->\n    <script async src=\"https://www.googletagmanager.com/gtag/js?id=G-DKLKXXSW3G\"></script>\n    <script>\n      window.dataLayer = window.dataLayer || [];\n      function gtag(){dataLayer.push(arguments);}\n      gtag('js', new Date());\n      gtag('config', 'G-DKLKXXSW3G');\n    </script>\n  `;\n}\n\n// Add schema.org structured data\nif (data.contentMetadata?.schema) {\n  finalHTML += `\n    <script type=\"application/ld+json\">\n    ${JSON.stringify(data.contentMetadata.schema, null, 2)}\n    </script>\n  `;\n}\n\n// Close container\nfinalHTML += '</div>';\n\nreturn [{\n  json: {\n    blogId: data.blogId,\n    title: data.postTitle,\n    content: finalHTML,\n    labels: data.labels,\n    isDraft: false,\n    ready: true\n  }\n}];\n\n// Comment: Full HTML formatting with SEO enhancements\n// AdSense injection for monetization\n// Schema.org data for rich snippets\n// Mobile responsive design"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        256,
+        9760
+      ],
+      "id": "2f379a07-79b7-428a-9d86-ff823c46c527",
+      "name": "📝 Content Formatter for Blogger2"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/blogger/v3/blogs/4764093420810608805/posts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"kind\": \"blogger#post\",\n  \"title\": $json.title,\n  \"content\": $json.content,\n  \"labels\": $json.labels\n} }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        9760
+      ],
+      "id": "e3e54eba-a803-4145-9610-2008d97ac298",
+      "name": "🚀 Blogger: Publish Post2",
+      "credentials": {
+        "googleOAuth2Api": {
+          "id": "V1OMfRRKX9HindXX",
+          "name": "Google account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract Post ID and prepare for storage\nconst publishResult = $json;\nconst postData = $items('Content Formatter for Blogger')[0]?.json || {};\n\nif (!publishResult.id) {\n  // Publishing failed\n  return [{\n    json: {\n      success: false,\n      error: publishResult.error || 'Publishing failed',\n      title: postData.title\n    }\n  }];\n}\n\n// Success - prepare data for storage\nconst successData = {\n  success: true,\n  postId: publishResult.id,\n  postUrl: publishResult.url || `https://yourblog.blogspot.com/?id=${publishResult.id}`,\n  title: postData.title,\n  labels: postData.labels,\n  published: publishResult.published || new Date().toISOString(),\n  author: publishResult.author?.displayName || 'Admin'\n};\n\nreturn [{ json: successData }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        656,
+        9760
+      ],
+      "id": "4f712450-25db-462c-8bfc-8bb9d07a76d2",
+      "name": "📊 Extract Post ID2"
+    },
+    {
+      "parameters": {
+        "amount": 60
+      },
+      "id": "a9dfb52e-ae6a-4bbf-bf00-dcc81db1f6bc",
+      "name": "⏱️ Wait Between Posts2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        848,
+        9760
+      ],
+      "webhookId": "1f8be66e-1a85-470e-b2e3-98ed74c9924f"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.success}}",
+              "value2": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "77405fd1-715d-49e5-b36c-54dc1b1d8ced",
+      "name": "✅ Check Success2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1056,
+        9760
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Store post data and trigger indexing\nconst postData = $json;\nconst tasks = [];\n\n// Ping sitemap for indexing\ntasks.push({\n  type: 'sitemap_ping',\n  url: 'https://www.google.com/ping?sitemap=https://yourblog.blogspot.com/sitemap.xml'\n});\n\n// Store in database (placeholder)\ntasks.push({\n  type: 'store_post',\n  data: {\n    id: postData.postId,\n    url: postData.postUrl,\n    title: postData.title,\n    labels: postData.labels,\n    published: postData.published\n  }\n});\n\n// Analytics event\ntasks.push({\n  type: 'analytics',\n  event: 'post_published',\n  properties: {\n    postId: postData.postId,\n    title: postData.title\n  }\n});\n\nreturn tasks.map(task => ({ json: task }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        9632
+      ],
+      "id": "80662fdc-59ec-4bc7-b538-9be0742afe8d",
+      "name": "📌 Post-Publish Actions2"
+    },
+    {
+      "parameters": {},
+      "id": "c0b72716-357f-45c1-9a74-acf91eb2be6a",
+      "name": "🔄 Continue Loop2",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1504,
+        10256
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Handle errors and retry logic\nconst error = $json.error || 'Unknown error';\nconst title = $json.title || 'Unknown post';\n\nconsole.error(`Publishing failed for: ${title}`);\nconsole.error(`Error: ${error}`);\n\n// Log error for monitoring\nreturn [{\n  json: {\n    errorLogged: true,\n    title: title,\n    error: error,\n    timestamp: new Date().toISOString(),\n    action: 'manual_review_required'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        9840
+      ],
+      "id": "dcb7fec1-a7fa-4683-82bd-ed993b6ee394",
+      "name": "⚠️ Error Handler2"
+    },
+    {
+      "parameters": {
+        "content": "# G_NEWS\n",
+        "height": 2160,
+        "width": 5120
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -3232,
+        9056
+      ],
+      "typeVersion": 1,
+      "id": "2c637e6d-1643-40de-ab43-6e2754f007bb",
+      "name": "Sticky Note2"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "⚙️ Config (Set Variables)": {
+      "main": [
+        [
+          {
+            "node": "📈 Fetch Google Trends RSS (India)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔥 Reddit India Trends",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "📰 Google News Top Stories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📈 Fetch Google Trends RSS (India)": {
+      "main": [
+        [
+          {
+            "node": "🧮 Normalize & Score Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔥 Reddit India Trends": {
+      "main": [
+        [
+          {
+            "node": "🧮 Normalize & Score Topics1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧮 Normalize & Score Topics": {
+      "main": [
+        [
+          {
+            "node": "📊 Pick Top Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📊 Pick Top Topics": {
+      "main": [
+        [
+          {
+            "node": "🔁 Loop Topics (Split In Batches)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔁 Loop Topics (Split In Batches)": {
+      "main": [
+        [],
+        [
+          {
+            "node": "🖼️ Reddit Image Search",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔍 Google CSE Image Search",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "📄 AI: Full Content",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "📝 AI: Meta Description",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔍 AI: SEO Keywords",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🤖 AI: Title Generator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (Title)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "🤖 AI: Title Generator",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 AI: Title Generator": {
+      "main": [
+        [
+          {
+            "node": "📋 Parse AI Title",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (SEO)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "🔍 AI: SEO Keywords",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 AI: SEO Keywords": {
+      "main": [
+        [
+          {
+            "node": "🔍 Parse SEO Keywords",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (Meta)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "📝 AI: Meta Description",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📝 AI: Meta Description": {
+      "main": [
+        [
+          {
+            "node": "📝 Parse Meta Description",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (Content)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "📄 AI: Full Content",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📄 AI: Full Content": {
+      "main": [
+        [
+          {
+            "node": "📄 Parse Full Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📋 Parse AI Title": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Parse SEO Keywords": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "📝 Parse Meta Description": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "📄 Parse Full Content": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "🖼️ Reddit Image Search": {
+      "main": [
+        [
+          {
+            "node": "📦 Extract Reddit Images",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Google CSE Image Search": {
+      "main": [
+        [
+          {
+            "node": "📦 Extract CSE Images",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📦 Extract Reddit Images": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge Image Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📦 Extract CSE Images": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge Image Sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "🔀 Merge Image Sources": {
+      "main": [
+        [
+          {
+            "node": "🔍 Filter & Dedupe Images",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Filter & Dedupe Images": {
+      "main": [
+        [
+          {
+            "node": "🎨 Select Hero & Gallery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🎨 Select Hero & Gallery": {
+      "main": [
+        [
+          {
+            "node": "🏷️ AI: ALT Text & Captions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔀 Merge All Outputs",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (ALT)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "🏷️ AI: ALT Text & Captions",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🏷️ AI: ALT Text & Captions": {
+      "main": [
+        [
+          {
+            "node": "🏷️ Parse ALT Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🏷️ Parse ALT Text": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "🔀 Merge All Outputs": {
+      "main": [
+        [
+          {
+            "node": "🏗️ Build Final Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🏗️ Build Final Record": {
+      "main": [
+        [
+          {
+            "node": "📝 Content Formatter for Blogger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📝 Content Formatter for Blogger": {
+      "main": [
+        [
+          {
+            "node": "🚀 Blogger: Publish Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🚀 Blogger: Publish Post": {
+      "main": [
+        [
+          {
+            "node": "📊 Extract Post ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📊 Extract Post ID": {
+      "main": [
+        [
+          {
+            "node": "⏱️ Wait Between Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⏱️ Wait Between Posts": {
+      "main": [
+        [
+          {
+            "node": "✅ Check Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Check Success": {
+      "main": [
+        [
+          {
+            "node": "📌 Post-Publish Actions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "⚠️ Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📌 Post-Publish Actions": {
+      "main": [
+        [
+          {
+            "node": "🔄 Continue Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔄 Continue Loop": {
+      "main": [
+        [
+          {
+            "node": "🔁 Loop Topics (Split In Batches)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📰 Google News Top Stories": {
+      "main": [
+        [
+          {
+            "node": "🧮 Normalize & Score Topics2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚠️ Error Handler": {
+      "main": [
+        [
+          {
+            "node": "🔄 Continue Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "⚙️ Config (Set Variables)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧮 Normalize & Score Topics1": {
+      "main": [
+        [
+          {
+            "node": "📊 Pick Top Topics1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📊 Pick Top Topics1": {
+      "main": [
+        [
+          {
+            "node": "🔁 Loop Topics (Split In Batches)1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔁 Loop Topics (Split In Batches)1": {
+      "main": [
+        [],
+        [
+          {
+            "node": "🖼️ Reddit Image Search1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔍 Google CSE Image Search1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "📄 AI: Full Content1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "📝 AI: Meta Description1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔍 AI: SEO Keywords1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🤖 AI: Title Generator1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 AI: Title Generator1": {
+      "main": [
+        [
+          {
+            "node": "📋 Parse AI Title1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 AI: SEO Keywords1": {
+      "main": [
+        [
+          {
+            "node": "🔍 Parse SEO Keywords1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📝 AI: Meta Description1": {
+      "main": [
+        [
+          {
+            "node": "📝 Parse Meta Description1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📄 AI: Full Content1": {
+      "main": [
+        [
+          {
+            "node": "📄 Parse Full Content1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (Title)1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "🤖 AI: Title Generator1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (SEO)1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "🔍 AI: SEO Keywords1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (Meta)1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "📝 AI: Meta Description1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (Content)1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "📄 AI: Full Content1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📋 Parse AI Title1": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Parse SEO Keywords1": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs1",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "📝 Parse Meta Description1": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs1",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "📄 Parse Full Content1": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs1",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "🖼️ Reddit Image Search1": {
+      "main": [
+        [
+          {
+            "node": "📦 Extract Reddit Images1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Google CSE Image Search1": {
+      "main": [
+        [
+          {
+            "node": "📦 Extract CSE Images1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📦 Extract Reddit Images1": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge Image Sources1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📦 Extract CSE Images1": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge Image Sources1",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "🔀 Merge Image Sources1": {
+      "main": [
+        [
+          {
+            "node": "🔍 Filter & Dedupe Images1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Filter & Dedupe Images1": {
+      "main": [
+        [
+          {
+            "node": "🎨 Select Hero & Gallery1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🎨 Select Hero & Gallery1": {
+      "main": [
+        [
+          {
+            "node": "🏷️ AI: ALT Text & Captions1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔀 Merge All Outputs1",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "🏷️ AI: ALT Text & Captions1": {
+      "main": [
+        [
+          {
+            "node": "🏷️ Parse ALT Text1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (ALT)1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "🏷️ AI: ALT Text & Captions1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🏷️ Parse ALT Text1": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs1",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "🔀 Merge All Outputs1": {
+      "main": [
+        [
+          {
+            "node": "🏗️ Build Final Record1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🏗️ Build Final Record1": {
+      "main": [
+        [
+          {
+            "node": "📝 Content Formatter for Blogger1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📝 Content Formatter for Blogger1": {
+      "main": [
+        [
+          {
+            "node": "🚀 Blogger: Publish Post1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🚀 Blogger: Publish Post1": {
+      "main": [
+        [
+          {
+            "node": "📊 Extract Post ID1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📊 Extract Post ID1": {
+      "main": [
+        [
+          {
+            "node": "⏱️ Wait Between Posts1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⏱️ Wait Between Posts1": {
+      "main": [
+        [
+          {
+            "node": "✅ Check Success1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Check Success1": {
+      "main": [
+        [
+          {
+            "node": "📌 Post-Publish Actions1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "⚠️ Error Handler1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📌 Post-Publish Actions1": {
+      "main": [
+        [
+          {
+            "node": "🔄 Continue Loop1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔄 Continue Loop1": {
+      "main": [
+        [
+          {
+            "node": "🔁 Loop Topics (Split In Batches)1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚠️ Error Handler1": {
+      "main": [
+        [
+          {
+            "node": "🔄 Continue Loop1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧮 Normalize & Score Topics2": {
+      "main": [
+        [
+          {
+            "node": "📊 Pick Top Topics2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📊 Pick Top Topics2": {
+      "main": [
+        [
+          {
+            "node": "🔁 Loop Topics (Split In Batches)2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔁 Loop Topics (Split In Batches)2": {
+      "main": [
+        [],
+        [
+          {
+            "node": "🖼️ Reddit Image Search2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔍 Google CSE Image Search2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "📄 AI: Full Content2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "📝 AI: Meta Description2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔍 AI: SEO Keywords2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🤖 AI: Title Generator2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 AI: Title Generator2": {
+      "main": [
+        [
+          {
+            "node": "📋 Parse AI Title2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 AI: SEO Keywords2": {
+      "main": [
+        [
+          {
+            "node": "🔍 Parse SEO Keywords2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📝 AI: Meta Description2": {
+      "main": [
+        [
+          {
+            "node": "📝 Parse Meta Description2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📄 AI: Full Content2": {
+      "main": [
+        [
+          {
+            "node": "📄 Parse Full Content2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (Title)2": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "🤖 AI: Title Generator2",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (SEO)2": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "🔍 AI: SEO Keywords2",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (Meta)2": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "📝 AI: Meta Description2",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (Content)2": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "📄 AI: Full Content2",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📋 Parse AI Title2": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Parse SEO Keywords2": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs2",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "📝 Parse Meta Description2": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs2",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "📄 Parse Full Content2": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs2",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "🖼️ Reddit Image Search2": {
+      "main": [
+        [
+          {
+            "node": "📦 Extract Reddit Images2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Google CSE Image Search2": {
+      "main": [
+        [
+          {
+            "node": "📦 Extract CSE Images2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📦 Extract Reddit Images2": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge Image Sources2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📦 Extract CSE Images2": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge Image Sources2",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "🔀 Merge Image Sources2": {
+      "main": [
+        [
+          {
+            "node": "🔍 Filter & Dedupe Images2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Filter & Dedupe Images2": {
+      "main": [
+        [
+          {
+            "node": "🎨 Select Hero & Gallery2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🎨 Select Hero & Gallery2": {
+      "main": [
+        [
+          {
+            "node": "🏷️ AI: ALT Text & Captions2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔀 Merge All Outputs2",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "🏷️ AI: ALT Text & Captions2": {
+      "main": [
+        [
+          {
+            "node": "🏷️ Parse ALT Text2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini Model (ALT)2": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "🏷️ AI: ALT Text & Captions2",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🏷️ Parse ALT Text2": {
+      "main": [
+        [
+          {
+            "node": "🔀 Merge All Outputs2",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "🔀 Merge All Outputs2": {
+      "main": [
+        [
+          {
+            "node": "🏗️ Build Final Record2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🏗️ Build Final Record2": {
+      "main": [
+        [
+          {
+            "node": "📝 Content Formatter for Blogger2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📝 Content Formatter for Blogger2": {
+      "main": [
+        [
+          {
+            "node": "🚀 Blogger: Publish Post2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🚀 Blogger: Publish Post2": {
+      "main": [
+        [
+          {
+            "node": "📊 Extract Post ID2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📊 Extract Post ID2": {
+      "main": [
+        [
+          {
+            "node": "⏱️ Wait Between Posts2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⏱️ Wait Between Posts2": {
+      "main": [
+        [
+          {
+            "node": "✅ Check Success2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Check Success2": {
+      "main": [
+        [
+          {
+            "node": "📌 Post-Publish Actions2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "⚠️ Error Handler2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📌 Post-Publish Actions2": {
+      "main": [
+        [
+          {
+            "node": "🔄 Continue Loop2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔄 Continue Loop2": {
+      "main": [
+        [
+          {
+            "node": "🔁 Loop Topics (Split In Batches)2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚠️ Error Handler2": {
+      "main": [
+        [
+          {
+            "node": "🔄 Continue Loop2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "be611cbe-c628-4050-8d51-dd4b5c094a1f",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "b980c8d78e3964bc1c045ecd45b74faba26454203f971e2f50a621518d98e5a0"
+  },
+  "id": "D75Uet6mvmHdjd9R",
+  "tags": []
+}

@@ -1,0 +1,448 @@
+{
+  "name": "My workflow 8",
+  "nodes": [
+    {
+      "parameters": {
+        "operation": "share",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.id }}",
+          "mode": "id"
+        },
+        "permissionsUi": {
+          "permissionsValues": {
+            "role": "reader",
+            "type": "anyone"
+          }
+        },
+        "options": {}
+      },
+      "id": "07db80f8-2647-4595-a959-f4a0b21bb5ac",
+      "name": "Share Google Files 2",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        144,
+        304
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "5wNPTxviUg3eTbDQ",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "inputDataFieldName": "image_1",
+        "name": "={{ 'ugc_image_' + $now.toFormat('yyyy-MM-dd_HH-mm-ss') + '_' + $itemIndex + '.jpg' }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "1LtYAldRoz7o2QN3IjKn0pvkcWr_AJrNf",
+          "mode": "list",
+          "cachedResultName": "nanobanana",
+          "cachedResultUrl": "https://drive.google.com/drive/folders/1LtYAldRoz7o2QN3IjKn0pvkcWr_AJrNf"
+        },
+        "options": {}
+      },
+      "id": "55f2dd7a-b0b0-4588-86f7-4e4779078e77",
+      "name": "Drive Image 2",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        -16,
+        304
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "5wNPTxviUg3eTbDQ",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "67aa2b25-c98a-4911-9d65-6d818bb8fa5f",
+              "name": "image2",
+              "value": "={{ $('Drive Image 2').item.json.webContentLink }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        288,
+        304
+      ],
+      "id": "d0c739f7-e95b-40eb-aceb-8803d04f84ad",
+      "name": "Image Link 2"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openRouterApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"google/gemini-2.5-flash-image-preview:free\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": [\n        {\n          \"type\": \"text\",\n          \"text\": {{ JSON.stringify($('Basic LLM Chain').first().json.text) }}\n        },\n        {\n          \"type\": \"image_url\",\n          \"image_url\": {\n            \"url\": {{ JSON.stringify($('Image Link 2').first().json.image2) }}\n          }\n        }\n      ]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        800,
+        208
+      ],
+      "id": "1b117767-e457-484f-90d4-8cb68abcb8a1",
+      "name": "Nano banana",
+      "credentials": {
+        "openRouterApi": {
+          "id": "VZw6rjiLWJpV66z5",
+          "name": "OpenRouter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Convert OpenRouter data URL to binary property \"generated_image\"\nreturn items.map(item => {\n  // Check if we have the expected response structure\n  const choices = item.json?.choices;\n  if (!choices || !choices[0]) {\n    throw new Error('No choices found in OpenRouter response');\n  }\n  \n  const message = choices[0].message;\n  if (!message || !message.images || !message.images[0]) {\n    throw new Error('No images found in response. Check if the model returned an image.');\n  }\n  \n  const url = message.images[0].image_url?.url || message.images[0].url || '';\n  \n  // Match data URL pattern\n  const match = url.match(/^data:([^;]+);base64,(.+)$/);\n  if (!match) {\n    // Log the actual URL for debugging\n    console.log('URL received:', url ? url.substring(0, 100) + '...' : 'empty');\n    throw new Error('Invalid or missing base64 data URL in response');\n  }\n  \n  const mime = match[1];\n  const base64 = match[2];\n  const ext = (mime.split('/')[1] || 'png').split('+')[0];\n  const fileName = `ugc_generated_${new Date().toISOString().replace(/[:.-]/g, '_')}.${ext}`;\n\n  // Create binary data\n  item.binary = item.binary || {};\n  item.binary.generated_image = {\n    data: base64,\n    fileName,\n    fileExtension: ext,\n    mimeType: mime,\n  };\n  \n  // Keep the enhanced prompt that was used\n  item.json.enhanced_prompt = item.json.enhanced_prompt || '';\n  // Keep the original image URL\n  item.json.original_image = item.json.image2 || '';\n  // Add generation metadata\n  item.json.generation_metadata = {\n    model: item.json.model || 'google/gemini-2.5-flash-image-preview:free',\n    created_at: new Date().toISOString(),\n    tokens_used: item.json.usage?.total_tokens || 0\n  };\n  \n  return item;\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        976,
+        208
+      ],
+      "id": "53efd9a1-7de2-4516-86bb-22866bd0a892",
+      "name": "Code"
+    },
+    {
+      "parameters": {
+        "inputDataFieldName": "generated_image",
+        "name": "={{ 'ugc_output_' + $now.toFormat('yyyy-MM-dd_HH-mm-ss') + '.png' }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "1y6g-piar-Vymf6MRqdxoiJSH61lzVL6N",
+          "mode": "list",
+          "cachedResultName": "output",
+          "cachedResultUrl": "https://drive.google.com/drive/folders/1y6g-piar-Vymf6MRqdxoiJSH61lzVL6N"
+        },
+        "options": {}
+      },
+      "id": "9f0c64b2-dfe1-4322-a6c9-9099f84510a8",
+      "name": "Upload Generated Image",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1152,
+        208
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "5wNPTxviUg3eTbDQ",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "share",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.id }}",
+          "mode": "id"
+        },
+        "permissionsUi": {
+          "permissionsValues": {
+            "role": "reader",
+            "type": "anyone"
+          }
+        },
+        "options": {}
+      },
+      "id": "d107504d-4619-4528-a0f7-844e99ac5f10",
+      "name": "Share Generated Image",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1360,
+        208
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "5wNPTxviUg3eTbDQ",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={\n\"prompt\": \"Analyze the image described by '{{ $json['image 1'][0].filename }}' and understand the user script '{{ $json.script }}'. Then, generate the best ultra-realistic, highly detailed single-sentence prompt under 100 words for a photorealistic  raw photo featuring one relatable person in a casual real-life setting, holding or using the modified product centered in frame, with mid-shot 35-50mm look, soft window light, natural skin, correct hands, tidy background, shallow depth of field, sharp eyes, authentic and non-glossy, without any special symbols.\",\n\"negative_prompt\": \"studio lighting, professional setup, overly retouched, airbrushed skin, duplicate products or people, extra fingers, extra limbs, mutated hands, deformed anatomy, bad proportions, missing limbs, poorly drawn hands, poorly drawn face, fused fingers, too many fingers, blurry, low quality, low resolution, jpeg artifacts, compression artifacts, noise, grainy, overexposed, underexposed, low contrast, watermark, text, logo, signature, borders, frames, special symbols, messy clutter, cropped product, out of frame, cartoon, anime, illustration, 3D render (unless specified), CGI, painting, sketch, abstract, monochrome, horror, ugly, disfigured, mutated, extra eyes, bad eyes, poorly drawn eyes\"\n}",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        160,
+        96
+      ],
+      "id": "24c89ae7-70b4-4461-aa6a-a176e2dda487",
+      "name": "Basic LLM Chain"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "c096c0a0-ec9c-4943-9943-c647a5a49685",
+      "name": "Google Gemini Chat Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "t1ulFsJyyVNHJOHI",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        480,
+        208
+      ],
+      "id": "140d8ef5-9a18-45bf-a8c5-fbfa1722841a",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get data from previous nodes\nconst llmText = $('Basic LLM Chain').first().json.text || \"\";\nconst imageData = $('Image Link 2').first().json.image2 || \"\";\nconst originalScript = $('On form submission1').first().json.script || \"\";\n\n// Return combined data\nreturn [{\n  json: {\n    enhanced_prompt: llmText,\n    image2: imageData,\n    original_script: originalScript  // Add this line\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        208
+      ],
+      "id": "b9ce0d80-f173-4184-b1b8-8918537ca24f",
+      "name": "Code1"
+    },
+    {
+      "parameters": {
+        "formTitle": "UGC",
+        "formDescription": "UGC",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "image 1",
+              "fieldType": "file",
+              "acceptFileTypes": ".jpg, .png, .webp, .jpeg",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "script",
+              "fieldType": "textarea",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.3,
+      "position": [
+        -240,
+        176
+      ],
+      "id": "0d0cd4fe-28c0-45cc-aae1-982dbeab28fc",
+      "name": "On form submission1",
+      "webhookId": "785820ed-76cc-4645-b7e7-89a5735a06fe"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get the outputs from both previous nodes\nconst uploadResult = $('Upload Generated Image').item.json;\nconst shareResult = $input.all()[0].json;\n\nconsole.log(\"Upload Result:\", JSON.stringify(uploadResult, null, 2));\nconsole.log(\"Share Result:\", JSON.stringify(shareResult, null, 2));\n\n// Extract file ID and construct URLs\nlet fileId = null;\nlet driveViewUrl = null;\nlet driveDirectUrl = null;\nlet webContentLink = null;\n\n// The file ID should come from the Upload node, not the Share node\nif (uploadResult && uploadResult.id) {\n  fileId = uploadResult.id;\n} else if (uploadResult && uploadResult.fileId) {\n  fileId = uploadResult.fileId;\n}\n\n// If we have a valid file ID, construct the URLs\nif (fileId && fileId !== 'anyoneWithLink') {\n  // View URL - opens in Google Drive viewer\n  driveViewUrl = `https://drive.google.com/file/d/${fileId}/view?usp=sharing`;\n  \n  // Direct download URL\n  driveDirectUrl = `https://drive.google.com/uc?export=download&id=${fileId}`;\n  \n  // Web content link for embedding\n  webContentLink = `https://drive.google.com/uc?export=view&id=${fileId}`;\n  \n  // Check if upload node has additional URLs\n  if (uploadResult.webViewLink) {\n    driveViewUrl = uploadResult.webViewLink;\n  }\n  if (uploadResult.webContentLink) {\n    webContentLink = uploadResult.webContentLink;\n  }\n}\n\n// Verify that sharing was successful\nconst sharingSuccess = shareResult && (\n  shareResult.id === 'anyoneWithLink' || \n  shareResult.type === 'anyone' ||\n  (shareResult.kind === 'drive#permission' && shareResult.type === 'anyone')\n);\n\n// Return the result\nif (fileId && fileId !== 'anyoneWithLink') {\n  return [{\n    json: {\n      success: true,\n      fileId: fileId,\n      urls: {\n        view: driveViewUrl,\n        direct: driveDirectUrl,\n        embed: webContentLink\n      },\n      imageUrl: webContentLink, // Best for displaying in web apps\n      webContentLink: webContentLink, // Backwards compatibility\n      driveUrl: driveViewUrl, // For user sharing\n      sharing: {\n        enabled: sharingSuccess,\n        permission: shareResult.role || 'reader',\n        type: shareResult.type || 'anyone'\n      },\n      metadata: {\n        fileName: uploadResult.name || uploadResult.fileName || 'generated_image.png',\n        mimeType: uploadResult.mimeType || 'image/png',\n        size: uploadResult.size || null,\n        createdTime: uploadResult.createdTime || new Date().toISOString(),\n        modifiedTime: uploadResult.modifiedTime || new Date().toISOString()\n      },\n      message: \"Image generated, uploaded, and shared successfully\",\n      timestamp: new Date().toISOString()\n    }\n  }];\n} else {\n  // Return error with debugging information\n  return [{\n    json: {\n      success: false,\n      error: \"Could not extract valid Google Drive file ID\",\n      debugging: {\n        uploadNodeOutput: uploadResult || \"No data from Upload node\",\n        shareNodeOutput: shareResult || \"No data from Share node\",\n        extractedFileId: fileId || \"No file ID found\"\n      },\n      message: \"Image processing failed - check node outputs\",\n      possibleIssues: [\n        \"Upload node might not have completed successfully\",\n        \"File ID might be in a different field\",\n        \"Check if 'Upload Generated Image' node has the correct output\"\n      ],\n      timestamp: new Date().toISOString()\n    }\n  }];\n}"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1584,
+        208
+      ],
+      "id": "cb9491aa-1f6d-436e-9146-37c42163e4bf",
+      "name": "Code2"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Share Google Files 2": {
+      "main": [
+        [
+          {
+            "node": "Image Link 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drive Image 2": {
+      "main": [
+        [
+          {
+            "node": "Share Google Files 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Image Link 2": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Nano banana": {
+      "main": [
+        [
+          {
+            "node": "Code",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code": {
+      "main": [
+        [
+          {
+            "node": "Upload Generated Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Generated Image": {
+      "main": [
+        [
+          {
+            "node": "Share Generated Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Share Generated Image": {
+      "main": [
+        [
+          {
+            "node": "Code2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Code1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code1": {
+      "main": [
+        [
+          {
+            "node": "Nano banana",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On form submission1": {
+      "main": [
+        [
+          {
+            "node": "Drive Image 2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "62253bc7-6584-4171-90b4-4709c418e0e9",
+  "meta": {
+    "instanceId": "b980c8d78e3964bc1c045ecd45b74faba26454203f971e2f50a621518d98e5a0"
+  },
+  "id": "Ibw9YCHbwMXyxvEJ",
+  "tags": []
+}
